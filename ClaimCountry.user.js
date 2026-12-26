@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.10
-// @description  點數與戰況監看，可手動啟用 WebSocket 防守
+// @version      1
+// @description  點數與戰況監看，預設自動防守台灣勢力，會消耗點數
 // @updateURL    https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @downloadURL  https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @match        https://claimcountry.world/*
@@ -96,6 +96,13 @@
     .compact :is(header,main,aside,details,footer label,small:first-of-type){display:none}
     .compact footer{display:inline-flex;margin:0 8px;padding:0;border:0}
     .compact footer button{padding:2px 6px;font-size:12px}
+    .compact fieldset{display:none}
+    fieldset{margin:6px 0;border:0;padding:0;display:grid;grid-template-columns:auto auto;gap:6px;align-items:center}
+    fieldset label{display:flex;align-items:center;justify-content:center;gap:4px}
+    fieldset input[type=checkbox]{width:auto;accent-color:#83e5bb}
+    fieldset input:invalid{border-color:#ff806c}
+    .target{background:#124839;box-shadow:inset 3px 0 #83e5bb;padding-left:6px}
+    .target span:before{content:"防守中 ";color:#83e5bb;font-weight:bold}
     .compact strong{font-size:14px}
   </style><section><strong></strong><small></small><header></header><main></main><small></small></section>`;
   const [points,change,title,list,status] = root.querySelector('section').children;
@@ -119,11 +126,21 @@
   fold.className = 'fold';
   fold.type = 'button';
   points.after(fold);
-  status.before(controls,speedBox);
+  const strategy = document.createElement('fieldset');
+  strategy.innerHTML = `<label><input type="checkbox" checked>台灣優先</label>
+    <label>保留 <input type="number" min="0" step="1" value="0"> 點</label>
+    <label>低於 <input type="number" min="1" max="100" step="1" value="95"> %</label>`;
+  const [priority,reserve,trigger] = strategy.querySelectorAll('input');
+  const usage = document.createElement('small');
+  usage.className = 'usage';
+  status.before(strategy,controls,speedBox);
+  title.before(usage);
   status.after(journal);
   const [speed,slider] = speedBox.querySelectorAll('input');
   const goal = controls.querySelector('input');
   const toggle = controls.querySelector('button');
+  strategy.append(controls.querySelector('label'));
+  controls.style.justifyContent = "center";
   const panel = root.querySelector('section');
   let interval = 100, delay = Infinity, timer;
   function save(key,value) {
@@ -142,6 +159,19 @@
   fold.onclick = () => collapse(!panel.classList.contains('compact'));
   const saved = Number(read('goal'));
   if (Number.isInteger(saved) && saved>=1 && saved<=100) goal.value=saved;
+  priority.checked = read('priority') !== 'false';
+  priority.onchange = () => save('priority',priority.checked);
+  reserve.value = read('reserve') || '0';
+  trigger.value = read('trigger') || String(Math.min(95,goal.valueAsNumber));
+  function validSettings() {
+    return [reserve,trigger,goal].every(el=>el.validity.valid && Number.isSafeInteger(el.valueAsNumber))
+      && trigger.valueAsNumber <= goal.valueAsNumber;
+  }
+  for (const el of [reserve,trigger,goal]) {
+    el.onchange = () => {
+      if (validSettings()) for (const [k,input] of Object.entries({reserve,trigger,goal})) save(k,input.value);
+    };
+  }
   const effective = () => Math.max(interval,delay);
   function setSpeed(value) {
     if (value) interval = Math.max(100,Math.min(500,Math.round(Number(value)||100)));
@@ -222,52 +252,86 @@
   let enabled = false, allowed = false, activeId = null, pending = null;
   let lastMap = 0, nextAction = 0, notice = '僅監看', activeTeam, activeCode;
   const label = code => special[code] || zh.of(code);
+  let wanted = read('auto') !== 'false', started, baseline, resumeCode;
+  let acquiring = false, release;
+  function updateUsage() {
+    if (started === undefined) return;
+    const seconds = Math.max(0,Math.floor((Date.now()-started)/1000));
+    const clock = [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]
+      .map(n=>String(n).padStart(2,'0')).join(':');
+    const spent = paidCount-baseline;
+    const rate = seconds ? Math.round(spent*3600/seconds) : 0;
+    usage.textContent = '運行 '+clock+' · '+spent+' 點 · 平均 '+rate+' 點/時';
+  }
   function stop(reason) {
+    if (enabled) updateUsage();
+    wanted = false;
+    resumeCode = null;
+    release?.();
+    release = null;
     enabled = false;
     clearTimeout(timer);
     if (pending) {
       if (!pending.paid) uncertain = true;
     }
     activeId = pending = null;
-    goal.disabled = false;
+
     toggle.textContent = '啟動防守';
     toggle.classList.remove('running');
     notice = reason;
-    status.textContent = 'v1.10 · ' + reason;
+    status.textContent = 'v1 · ' + reason;
   }
-  goal.onchange = () => {
-    if (!goal.value || !goal.validity.valid) goal.value = '99';
-    try { localStorage.setItem('claimWatch.goal',goal.value); } catch {}
-  };
-  toggle.onclick = () => {
-    if (enabled) return stop('已停止');
-    if (uncertain) return stop('序號尚未確認，請重新整理');
-    if (!ready) return stop('尚未就緒、遊戲暫停或待驗證');
-    if (offline || ws?.readyState !== 1 || nation !== 'TW' || total === undefined)
-      return stop('等待台灣勢力與點數資料');
-    const codes = official.get(holds.length) ?? maps.get(holds.length);
-    activeTeam = codes?.indexOf('TW') ?? -1;
-    if (activeTeam < 0) return stop('等待國碼對照');
-    goal.onchange();
-    setSpeed(speed.value);
-    if (!confirm('只防守台灣控制的領土，補到 ' + goal.value +
-        '% 再換目標。最短間隔 '+effective()+' 毫秒（ms），切換分頁仍會持續扣點，重連後可能自動繼續。可能用完所有點數，回補後會繼續。遊戲可能限制自動點擊。確定啟動？')) return;
-    enabled = true;
-    notice = '等待戰況';
-    goal.disabled = true;
+  function arm() {
+    wanted = true;
     toggle.textContent = '停止 (Esc)';
     toggle.classList.add('running');
-    nextAction = Date.now() + 500;
-    schedule();
+    notice = '等待台灣勢力及戰況';
+  }
+  function disable() {
+    save('auto',false);
+    stop('已關閉自動防守');
+  }
+  if (wanted) arm();
+  toggle.onclick = () => {
+    if (wanted) return disable();
+    if (uncertain) return stop('序號尚未確認，請重新整理');
+    save('auto',true);
+    arm();
+    render();
   };
+  function begin(team) {
+    if (!wanted || enabled || acquiring || !ready || offline || uncertain ||
+        team < 0 || nation !== 'TW' || total === undefined) return;
+    function activate() {
+      activeTeam = team;
+      enabled = true;
+      started = Date.now();
+      baseline = paidCount;
+      notice = '等待戰況';
+      nextAction = started + 500;
+      schedule();
+    }
+    if (!navigator.locks) return activate();
+    acquiring = true;
+    navigator.locks.request('claimWatch.defend',{ifAvailable:true},lock=>{
+      acquiring = false;
+      if (!wanted || !ready || offline) return;
+      if (!lock) return stop('其他分頁已啟動防守');
+      activate();
+      return new Promise(resolve=>{release=resolve;});
+    }).catch(()=>{ acquiring=false; stop('無法確認分頁狀態'); });
+  }
+  window.addEventListener('storage',e=>{
+    if (e.key==='claimWatch.auto' && e.newValue==='false') stop('已關閉自動防守');
+  });
   document.addEventListener('visibilitychange', () => {
     if (enabled && !document.hidden) schedule();
   });
   window.addEventListener('pagehide', () => stop('已停止'));
   for (const type of ['pointerdown','keydown']) {
     window.addEventListener(type, e => {
-      if (!enabled) return;
-      if (e.key === 'Escape') stop('已停止');
+      if (!wanted) return;
+      if (e.key === 'Escape') disable();
       else if (e.isTrusted && !e.composedPath().includes(box)) lastManual = Date.now();
     },true);
   }
@@ -307,18 +371,31 @@
     if (activeId !== null && (owners[activeId] !== team || holds[activeId] >= 10*goal.valueAsNumber))
       activeId = null;
     if (resting || aliens?.on) { notice='等待遊戲限制解除'; return; }
-    if (total === undefined || total <= 0) { notice='等待點數回補'; return; }
-    if (goal.valueAsNumber < 1 || goal.valueAsNumber > 100 || !Number.isInteger(goal.valueAsNumber)) return stop('目標值無效');
+    if (!validSettings()) { notice='設定無效 · 請填整數，觸發值不可高於目標'; return; }
+    if (total === undefined || total <= reserve.valueAsNumber) { notice='等待回補 · 保留 '+reserve.value+' 點'; return; }
+
     if (!allowed) { notice='等待遊戲允許操作'; return; }
     if (now-lastManual < 1500) { notice='手動操作中，暫候'; return; }
     if (now < nextAction || now-lastSent < effective()) return;
     if (now-lastMap > 6000) { notice='等待最新戰況'; return; }
     if (sequence !== ack) { notice='等待手動操作確認'; return; }
+    const eligible = ([code,h]) => owners[codes.indexOf(code)] === team &&
+      h > 0 && h < 10*trigger.valueAsNumber;
+    const homeFirst = priority.checked && available(team,team) &&
+      rows.some(row=>row[0]==='TW' && eligible(row));
+    if (homeFirst && activeId !== team) {
+      if (activeId !== null) resumeCode = activeCode;
+      activeId = team;
+      activeCode = 'TW';
+    }
     if (activeId === null) {
-      const target = rows.find(([code,h]) =>
-        owners[codes.indexOf(code)] === team && h > 0 && h < 10*goal.valueAsNumber);
+      const prior = codes.indexOf(resumeCode);
+      resumeCode = null;
+      const resume = prior >= 0 && owners[prior] === team && holds[prior] > 0 &&
+        holds[prior] < 10*goal.valueAsNumber && available(prior,team);
+      const target = resume ? codes[prior] : rows.find(eligible)?.[0];
       if (!target) { notice = '待命 · 無需防守'; return; }
-      activeCode = target[0];
+      activeCode = target;
       activeId = codes.indexOf(activeCode);
     }
     if (!available(activeId, team)) {
@@ -374,8 +451,9 @@
     if (!d || (ws !== s && event !== 'hello' && ws?.readyState === 1)) return;
     if (ws !== s || event === 'hello') {
       if (pending || uncertain || sequence !== ack) stop('斷線前有未確認操作，已停止');
+      resumeCode = null;
       activeId = null;
-      if (!enabled && !uncertain && !offline && !ws) notice='僅監看';
+      if (!wanted && !uncertain && !offline && !ws) notice='僅監看';
       if (enabled) nextAction=Date.now()+500;
       ready = false;
       resting = false;
@@ -435,7 +513,7 @@
     const player = event === 'hello' ? d.me : event === 'me' ? d : null;
     if (player && Number.isFinite(player.rest)) resting = player.rest > 0;
     if (typeof player?.canClick === 'boolean') allowed = player.canClick;
-    if (enabled && player?.why && ((!allowed && player.total !== 0) || /bot|ban|check/i.test(player.why))) stop('遊戲限制操作，已停止');
+    if (wanted && player?.why && ((!allowed && player.total !== 0) || /bot|ban|check/i.test(player.why))) stop('遊戲限制操作，已停止');
     const n = event === 'hello' ? d.me?.total : event === 'me' ? d.total : null;
     if (Number.isSafeInteger(n) && n >= 0 && n !== total) {
       if (total === undefined) start = n;
@@ -498,15 +576,23 @@
     title.textContent = offline ? '已斷線，等待重連' :
       !holds.length ? '等待初始化資料' : !codes ? '等待國碼對照表' :
       team < 0 ? '等待選擇勢力' : '被攻擊中 · ' + rows.length + '　控制度 ↑';
+    begin(team);
+    if (enabled) updateUsage();
     try { defend(codes,team,rows); } catch { stop('無法確認遊戲狀態，已停止'); }
-    status.textContent = 'v1.10 · ' + notice;
-    const key = JSON.stringify(rows);
+    status.textContent = 'v1 · ' + notice;
+    const current = enabled && activeId !== null ? activeCode : null;
+    if (current && !rows.some(([code])=>code===current)) {
+      rows.push([current,holds[activeId]]);
+      title.textContent += ' · 另有鎖定目標';
+    }
+    const key = JSON.stringify([rows,current]);
     if (previous === key) return;
     previous = key;
     const scroll = list.scrollTop;
     list.replaceChildren();
     for (const [code,hold] of rows) {
       const line = document.createElement('div');
+      if (code === current) line.className='target';
       const name = document.createElement('span');
       name.textContent = flag(code)+' '+(special[code] || zh.of(code));
       const num = document.createElement('b');
