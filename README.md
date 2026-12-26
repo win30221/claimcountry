@@ -1,4 +1,4 @@
-# ClaimCountry 點數與戰況
+# ClaimCountry 點數與戰況 v1
 
 [安裝最新版](https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js) · [查看原始碼](ClaimCountry.user.js) · [封包筆記](docs/packets.md)
 
@@ -12,19 +12,19 @@
 1. 安裝並啟用 [Tampermonkey](https://www.tampermonkey.net/)。
 2. 開啟 Chrome「管理擴充功能」，進入 Tampermonkey 的「詳細資料」。若有「允許使用者指令碼」選項，請開啟。若看不到，請依 Tampermonkey 的提示設定開發人員模式。
 3. 點選 [安裝 ClaimCountry 點數與戰況](https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js)，在 Tampermonkey 的確認畫面按「安裝」。
-4. 開啟或重新整理 [遊戲頁面](https://claimcountry.world/)。畫面上方出現面板後，查看狀態列的完整版本號。選擇台灣勢力後，腳本會等待點數與戰況資料。
+4. 開啟或重新整理 [遊戲頁面](https://claimcountry.world/)。確認畫面上方出現 v1 面板。選擇台灣勢力後，腳本會等待點數與戰況資料。
 
-## 已安裝，如何更新？
+## 更新
 
-Tampermonkey 會依你的設定定期檢查更新。若想立即更新，請在 Tampermonkey 管理面板執行「檢查更新」，依提示確認後，**重新整理遊戲分頁**。
+本次從 **v1** 重新編號。已安裝較高版本的使用者，請先點 [安裝最新版](https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js) 手動覆蓋一次，再重新整理遊戲。
 
-管理面板顯示已安裝的版本，遊戲面板顯示該分頁正在執行的版本。重新整理後，兩邊的數字應一致。若仍不同，請確認只啟用一份同名腳本，再用上方安裝連結更新。更新會沿用同一瀏覽器已儲存的設定。
+Tampermonkey 會依設定定期檢查更新，完整版本號可在管理面板查看。若想立即更新，可在管理面板點擊腳本的上次更新時間來檢查。完成後重新整理遊戲，原有設定會保留。
 
 ## 遊戲畫面
 
 [![地圖上方的面板以綠色標出正在防守的中國，控制度為 95.6%](docs/gameplay.png)](docs/gameplay.png)
 
-這張舊版截圖示範面板位置與綠色防守標記。新版狀態列會顯示完整版本號，運行統計只保留時間與已消耗點數。
+這張舊版截圖示範面板位置與綠色防守標記。目前面板已精簡，運行統計只顯示時間與已消耗點數。
 
 ## 防守設定
 
@@ -44,8 +44,7 @@ Tampermonkey 會依你的設定定期檢查更新。若想立即更新，請在 
 
 - **連線淨變化** 包含點數回補與手動扣點，重新連線後重算。
 - **運行時間與已消耗** 從本次啟動防守開始計算，包含待命時間。每次確認自動扣點計一點。
-- **自動送出與已確認扣點** 分開計數。若扣點時剛好回補，餘額沒有下降，該次就不會計入已確認扣點。
-- **各國防守統計** 按自動送出次數由多到少排列。分頁總數和各國統計在同一分頁重新整理後仍保留，清除各國統計不影響總數。
+- **各國防守統計** 按自動送出次數由多到少排列。同一分頁重新整理後仍保留，清除各國統計不影響本次已消耗點數。
 
 ## 常見問題
 

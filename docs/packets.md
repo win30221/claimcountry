@@ -1,4 +1,4 @@
-# ClaimCountry 封包筆記
+# ClaimCountry 封包筆記 v1
 
 [返回安裝與操作說明](../README.md)
 

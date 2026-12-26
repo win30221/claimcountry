@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.11.2
+// @version      1
 // @description  點數與戰況監看，預設自動防守台灣勢力，會消耗點數
 // @updateURL    https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @downloadURL  https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
@@ -11,9 +11,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  // @grant none 下部分管理器不提供 GM_info。
-  const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '1.11.2';
-  const versionPrefix = 'v' + version + ' · ';
+  const versionPrefix = 'v1 · ';
   const maps = new Map();
   const zh = new Intl.DisplayNames(['zh-TW'], {type:'region'});
   const special = {TW:'台灣', CN:'中國', HK:'香港', MO:'澳門', XK:'科索沃'};
@@ -184,9 +182,6 @@
   setSpeed(read('interval'));
   slider.oninput = () => { setSpeed(slider.value); schedule(); };
   speed.onchange = () => { setSpeed(speed.value); schedule(); };
-  const counters = document.createElement('small');
-  counters.className = 'counts';
-  change.after(counters);
   let sentCount = 0, paidCount = 0;
   try {
     const pair = JSON.parse(sessionStorage.getItem('claimWatch.counts'));
@@ -194,7 +189,6 @@
         && pair[0] >= pair[1] && pair[1] >= 0) [sentCount,paidCount] = pair;
   } catch {}
   function updateCounts() {
-    counters.textContent = '自動送出 '+sentCount+' 次 · 已確認扣點 '+paidCount+' 次';
     try { sessionStorage.setItem('claimWatch.counts',JSON.stringify([sentCount,paidCount])); } catch {}
   }
   updateCounts();
@@ -233,7 +227,7 @@
     try { sessionStorage.setItem(statsKey,JSON.stringify(rows)); } catch {}
   }
   journal.querySelector('button').onclick = () => {
-    if (!confirm('清除各國統計？上方自動送出與扣點總數會保留。')) return;
+    if (!confirm('清除各國統計？本次運行時間與已消耗點數會保留。')) return;
     stats.clear();
     showStats();
   };
