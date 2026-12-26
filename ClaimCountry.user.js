@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.11.1
+// @version      1.11.2
 // @description  點數與戰況監看，預設自動防守台灣勢力，會消耗點數
 // @updateURL    https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @downloadURL  https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
@@ -12,7 +12,7 @@
 (() => {
   'use strict';
   // @grant none 下部分管理器不提供 GM_info。
-  const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '1.11.1';
+  const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '1.11.2';
   const versionPrefix = 'v' + version + ' · ';
   const maps = new Map();
   const zh = new Intl.DisplayNames(['zh-TW'], {type:'region'});
