@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.4
-// @description  顯示剩餘點數、被攻擊清單及戰況來源，僅供監看
+// @version      1.5
+// @description  顯示剩餘點數、被攻擊清單及點擊人數，僅供監看
 // @updateURL    https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @downloadURL  https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @match        https://claimcountry.world/*
@@ -70,7 +70,7 @@
 
   const box = document.createElement('div');
   box.style.cssText = `position:fixed;top:10px;left:50%;transform:translateX(-50%);
-    z-index:2147483647;width:min(280px,92vw);pointer-events:none`;
+    z-index:2147483647;width:min(310px,92vw);pointer-events:none`;
   const root = box.attachShadow({mode:'closed'});
   root.innerHTML = `<style>
     section{background:#101a2ef5;color:#edf6ff;border:1px solid #405675;
@@ -78,76 +78,70 @@
       font-variant-numeric:tabular-nums;text-align:center}
     small{color:#afc5df;display:block}
     main{max-height:32vh;overflow:auto;pointer-events:auto}
-    div{display:flex;justify-content:space-between;border-top:1px solid #283952}
-    b{color:#ffb278} strong{color:#83e5bb}
+    div{display:grid;grid-template-columns:1fr 66px 68px;text-align:right;align-items:center;border-top:1px solid #283952}
+    span{text-align:left;overflow-wrap:anywhere} b{color:#ffb278} strong{color:#83e5bb}
   </style><section><strong></strong><small></small><header></header><main></main><small></small></section>`;
   const [points,change,title,list,status] = root.querySelector('section').children;
   const mount = () => document.body.append(box);
   if (document.body) mount();
   else document.addEventListener('DOMContentLoaded',mount,{once:true});
 
-  let report;
-  let ws, start, total, delta, hp, fronts, nation, count, offline=false;
-  const fights = new Map();
+  let ws, start, total, nation, delta, offline = false;
+  let owners = [], holds = [], clicks = [];
   const signed = n => n > 0 ? '+' + n : String(n);
-  function reset() {
-    hp = [];
-    count = 0;
-    fights.clear();
-    report = '尚無 myfr';
-    fronts = null;
-    nation = start = total = undefined;
-    delta = '—';
+
+  function snapshot(data, initial) {
+    if (!Array.isArray(data?.o) || !Array.isArray(data.h) ||
+        data.o.length !== data.h.length) return;
+    owners = data.o.slice();
+    holds = data.h.slice();
+    // s.f 是易主次數。snap 更新歸屬、控制度，保留最近的點擊人數。
+    if (initial || clicks.length !== holds.length) clicks = Array(holds.length).fill(0);
   }
-  reset();
+
+  function receive(s, data) {
+    if (typeof data !== 'string' || !/^42\["(hello|me|snap|t)",/.test(data)) return;
+    let packet;
+    try { packet = JSON.parse(data.slice(2)); } catch { return; }
+    const [event,d] = packet;
+    if (!d || (ws !== s && event !== 'hello' && ws?.readyState === 1)) return;
+    if (ws !== s || event === 'hello') {
+      ws = s;
+      offline = false;
+      start = total = nation = undefined;
+      delta = '—';
+      owners = []; holds = []; clicks = [];
+    }
+    if (event === 'hello') {
+      nation = d.me?.nation;
+      snapshot(d.s, true);
+    }
+    if (event === 'snap') snapshot(d, false);
+    if (event === 't' && Array.isArray(d.d)) {
+      for (const row of d.d) {
+        if (!Array.isArray(row)) continue;
+        const [id, owner, hold, people] = row;
+        if (!Number.isInteger(id) || id < 0 || id >= holds.length ||
+            !Number.isInteger(owner) || !Number.isFinite(hold)) continue;
+        owners[id] = owner;
+        holds[id] = hold;
+        clicks[id] = Number.isInteger(people) && people > 0 ? people : 0;
+      }
+    }
+    const n = event === 'hello' ? d.me?.total : event === 'me' ? d.total : null;
+    if (Number.isSafeInteger(n) && n >= 0 && n !== total) {
+      if (total === undefined) start = n;
+      else delta = signed(n - total);
+      total = n;
+    }
+  }
 
   window.WebSocket = new Proxy(window.WebSocket,{
     construct(target,args,ctor) {
       const s = Reflect.construct(target,args,ctor);
       const url = new URL(s.url);
       if (url.host !== 'claimcountry.world' || url.pathname !== '/socket.io/') return s;
-      s.addEventListener('message',({data}) => {
-        if (typeof data !== 'string' || !/^42\["(hello|me|myfr|t)",/.test(data)) return;
-        let p;
-        try { p = JSON.parse(data.slice(2)); } catch { return; }
-        const [event,d] = p;
-        if (!d) return;
-        if (ws && ws !== s && ws.readyState === 1 && event !== 'hello') return;
-        if (ws !== s || event === 'hello') {
-          ws = s;
-          offline = false;
-          reset();
-        }
-        if (event === 'hello') {
-          nation = d.me?.nation;
-          if (Array.isArray(d.s?.h)) hp = d.s.h.slice();
-          count = hp.length;
-        }
-        if (event === 'myfr') {
-          const raw = d.d;
-          const parsed = Array.isArray(raw) ? raw.map(i =>
-            typeof i === 'string' && /^\d+$/.test(i) ? Number(i) : i) : null;
-          const ok = parsed?.every(i => Number.isSafeInteger(i) && i>=0 && (!count || i<count));
-          fronts = ok ? [...new Set(parsed)] : null;
-          report = ok ? 'myfr.d=[' + fronts.join(',') + ']' : 'myfr.d 格式未知';
-        }
-        if (event === 't' && Array.isArray(d.d)) {
-          for (const row of d.d) {
-            if (!Array.isArray(row)) continue;
-            const [id,owner,h] = row;
-            if (!Number.isInteger(id) || !Number.isFinite(h)) continue;
-            hp[id] = h;
-            if (row.length >= 7) fights.set(id,owner);
-            else fights.delete(id);
-          }
-        }
-        const n = event === 'hello' ? d.me?.total : event === 'me' ? d.total : null;
-        if (Number.isSafeInteger(n) && n >= 0 && n !== total) {
-          if (total === undefined) start = n;
-          else delta = signed(n - total);
-          total = n;
-        }
-      });
+      s.addEventListener('message',e => receive(s,e.data));
       s.addEventListener('close',() => {
         if (ws !== s) return;
         ws = null;
@@ -157,42 +151,10 @@
     }
   });
 
-  // 優先核對使用者目前打開的遊戲清單，不讀取聊天內容。
-  function visibleRows(codes) {
-    if (!document.body) return null;
-    const headings = document.evaluate('//text()[normalize-space(.)="被攻擊中"]',
-      document.body,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);
-    for (let i=0; i<headings.snapshotLength; i++) {
-      const head = headings.snapshotItem(i).parentElement;
-      if (!head.getClientRects().length || getComputedStyle(head).visibility==='hidden') continue;
-      for (let panel=head.parentElement; panel && panel!==document.body; panel=panel.parentElement) {
-        if (panel.matches('#app,#root')) break;
-        if (!panel.textContent.includes('控制度')) continue;
-        const names = new Map();
-        for (const c of codes || []) names.set(special[c] || zh.of(c),c);
-        const result = new Map();
-        const labels = document.evaluate('.//text()[contains(.,"控制度")]',panel,null,
-          XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);
-        for (let j=0; j<labels.snapshotLength; j++) {
-          let el = labels.snapshotItem(j).parentElement;
-          if (!el.getClientRects().length) continue;
-          for (; el && el!==panel; el=el.parentElement) {
-            const text = el.innerText || el.textContent;
-            if (text.split('控制度').length !== 2) break;
-            const m = text.match(/^([\s\S]*?)控制度\s*[:：]?\s*(\d+(?:\.\d+)?)\s*[%％]/);
-            if (!m || +m[2]>100) continue;
-            const name = m[1].replace(/[\u{1F1E6}-\u{1F1FF}]/gu,'').trim().replace(/^臺灣$/,'台灣');
-            if (!name || name.length>35 || /被攻擊中|[0-9%]/.test(name)) continue;
-            const c = names.get(name);
-            result.set(name, [c ? flag(c)+' '+name : name, +m[2]]);
-            break;
-          }
-        }
-        if (result.size && result.size === labels.snapshotLength) return [...result.values()];
-        break;
-      }
-    }
-    return null;
+  function selected(team, id) {
+    if (team < 0) return false;
+    if (owners[id] !== team) return id === team;
+    return clicks[id] > 0 || holds[id] < 300;
   }
 
   let previous;
@@ -200,36 +162,35 @@
     points.textContent = total === undefined ? '等待點數…' : '⚡ 目前點數 ' + total;
     change.textContent = total === undefined ? '' :
       '最近變化 ' + delta + '　連線淨變化 ' + signed(total - start);
-    const codes = official.get(count) ?? maps.get(count);
+    const codes = official.get(holds.length) ?? maps.get(holds.length);
     const team = codes?.indexOf(nation) ?? -1;
-    const panel = offline ? null : visibleRows(codes);
-    const possible = [...fights.keys()].filter(id =>
-      team >= 0 && fights.get(id) === team);
-    const ids = offline ? [] : fronts?.length ? fronts : possible;
+    const rows = [];
+    if (!offline && team >= 0) {
+      for (let i=0; i<holds.length; i++) {
+        if (selected(team,i)) rows.push([codes[i],holds[i],clicks[i]]);
+      }
+      rows.sort((a,b) => a[1]-b[1] || Number(b[0]===nation)-Number(a[0]===nation));
+    }
     title.textContent = offline ? '已斷線，等待重連' :
-      panel ? '遊戲清單 · ' + panel.length + '　控制度 ↑' :
-      fronts?.length ? '被攻擊中 · ' + ids.length + '　控制度 ↑' :
-      ids.length ? '疑似被攻擊 · ' + ids.length : '尚未偵測到戰況';
-    status.textContent = offline || codes ? '' :
-      count ? '等待符合 ' + count + ' 筆的地圖' : '等待 hello';
-    if (!offline) status.textContent = [status.textContent,report,'七欄=['+possible.join(',')+']'].filter(Boolean).join(' · ');
-    const rows = (panel || ids.map(id => {
-      const c = codes?.[id];
-      const name = c ? special[c] || zh.of(c) : '領土 ID ' + id;
-      return [c ? flag(c) + " " + name : name, Number.isFinite(hp[id]) ? hp[id] / 10 : null];
-    })).sort((a,b) => (a[1] ?? 101) - (b[1] ?? 101));
+      !holds.length ? '等待初始化資料' : !codes ? '等待國碼對照表' :
+      team < 0 ? '等待選擇勢力' : '被攻擊中 · ' + rows.length + '　點擊人數　控制度 ↑';
+    status.textContent = 'v1.5 · 僅監看';
     const key = JSON.stringify(rows);
     if (previous === key) return;
     previous = key;
     const scroll = list.scrollTop;
     list.replaceChildren();
-    for (const [name,value] of rows) {
+    for (const [code,hold,people] of rows) {
       const line = document.createElement('div');
+      const name = document.createElement('span');
+      name.textContent = flag(code)+' '+(special[code] || zh.of(code));
+      const peopleLabel = document.createElement('small');
+      peopleLabel.textContent = people+' 人';
       const num = document.createElement('b');
-      num.textContent = value === null ? '—' : value + '%';
-      num.style.color = value === null ? '#94a3b8' : value < 50 ? '#ff5555' :
-        value < 80 ? '#fb923c' : value < 99 ? '#facc15' : '#4ade80';
-      line.append(name,num);
+      num.textContent = hold/10 + '%';
+      num.style.color = hold < 500 ? '#ff5555' : hold < 800 ? '#fb923c' :
+        hold < 990 ? '#facc15' : '#4ade80';
+      line.append(name,peopleLabel,num);
       list.append(line);
     }
     list.scrollTop = scroll;
