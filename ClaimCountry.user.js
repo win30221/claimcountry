@@ -18,27 +18,88 @@
 
   const official = new Map();
   const seen = new Set();
-  // 只重用本頁載入且已核對匯出介面的遊戲模組。
-  let appURL, game, loadingGame = false, gameError = '';
-  function nativeReady() {
-    if (gameError) { notice = gameError; return false; }
-    if (game) return true;
-    notice = '等待遊戲原生佇列';
-    if (appURL && !loadingGame) {
-      loadingGame = true;
-      import(appURL).then(mod => {
-        if (!mod.mt || typeof mod.V !== 'function' || typeof mod.J !== 'function')
-          throw new Error();
-        game = mod;
-      }).catch(() => { gameError = '無法使用原生佇列 · 僅監看'; });
+  // 核對已知函式的結構，忽略空白和壓縮器重新命名的變數。
+  const enqueueHash = '3f2f3656b6933623d08cb14483bec8a55e8d7564a73b06c21166ce52df970a07';
+  const countHash = 'e970dc6d5c4531c7361f931e38872abde7abff517d7f12aea4779e00d8751a62';
+  async function fingerprint(source) {
+    const names = new Map();
+    const tokens = source.match(/[\w$]+|\S/g);
+    const normal = tokens.map((word,i) => {
+      if (!/^[a-zA-Z_$]/.test(word) || tokens[i-1] === '.' || tokens[i+1] === ':' ||
+          /^(function|let|if|return|for|of|performance|Math|Number)$/.test(word)) return word;
+      if (!names.has(word)) names.set(word,names.size);
+      return '@'+names.get(word);
+    });
+    const bytes = new TextEncoder().encode(normal.join(' '));
+    const digest = await crypto.subtle.digest('SHA-256',bytes);
+    return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  }
+
+  function stateShape(m) {
+    return m && typeof m === 'object' && typeof m.connected === 'boolean' &&
+      Number.isInteger(m.myIdx) && m.owner instanceof Int16Array &&
+      m.hold instanceof Int16Array && m.owner.length === m.hold.length && m.owner.length > 0;
+  }
+  async function identifyQueue(mod) {
+    const exports = [...new Set(Object.values(mod))];
+    const states = exports.filter(stateShape);
+    if (states.length !== 1) throw Error('無法辨識遊戲狀態');
+    const enqueue = [], count = [];
+    for (const fn of exports) {
+      if (typeof fn !== 'function' || fn.length !== 1) continue;
+      const source = Function.prototype.toString.call(fn);
+      if (!source.includes('.canClick') && !source.includes('.reduce')) continue;
+      const hash = await fingerprint(source);
+      if (hash === enqueueHash) enqueue.push(fn);
+      if (hash === countHash) count.push(fn);
     }
-    return false;
+    if (enqueue.length !== 1 || count.length !== 1) throw Error('佇列函式不相容');
+    return {mt:states[0],V:enqueue[0],J:count[0]};
+  }
+
+  const apps = new Set();
+  let game, loadingGame = false, gameError = '', receivedHello = false;
+  function queueStatus(message,level='wait') {
+    if (queueLine.textContent !== message) {
+      queueLine.textContent = message;
+      queueLine.style.color = level === 'ok' ? '#78edc2' : level === 'error' ? '#ff9393' : '#ffd277';
+      queueLine.title = [...apps].map(href=>new URL(href).pathname).join(', ');
+    }
+    return level === 'ok';
+  }
+  function nativeReady() {
+    if (offline || !receivedHello) return queueStatus('● 原生佇列 · 等待遊戲連線');
+    if (!apps.size) return queueStatus('● 原生佇列 · 等待 app 模組');
+    if (apps.size !== 1) return queueStatus('● 多個遊戲模組 · 僅監看','error');
+    if (gameError) return queueStatus('● '+gameError+' · 僅監看','error');
+    if (!game) {
+      if (!loadingGame) {
+        loadingGame = true;
+        const [appURL] = apps;
+        import(appURL).then(async mod=>{
+          try { game = await identifyQueue(mod); }
+          catch (err) {
+            gameError = ['無法辨識遊戲狀態','佇列函式不相容'].includes(err.message)
+              ? err.message : '無法檢查佇列';
+          }
+        },()=>{ gameError = '模組載入失敗'; });
+      }
+      return queueStatus('● 檢查原生佇列中');
+    }
+    const m = game.mt;
+    if (!stateShape(m) || m.owner.length !== holds.length)
+      return queueStatus('● 領土資料不相容 · 僅監看','error');
+    if (!m.connected || !m.me || m.me.nation !== nation || typeof m.me.canClick !== 'boolean' ||
+        !Number.isFinite(m.me.total ?? m.me.left))
+      return queueStatus('● 原生佇列 · 等待玩家同步');
+    return queueStatus('● 原生佇列已就緒','ok');
   }
   async function checkResource(entry) {
     const url = new URL(entry.name, location.href);
     if (url.origin === location.origin && /^\/assets\/app-[\w-]+\.js$/.test(url.pathname)) {
-      if (url.href === location.origin+'/assets/app-CZiVe9F7.js') appURL = url.href;
-      else gameError = '遊戲版本尚未核對 · 僅監看';
+      if (!url.username && !url.password && !url.hash &&
+          (!entry.initiatorType || ['script','link','other'].includes(entry.initiatorType)))
+        apps.add(url.href);
       return;
     }
     if (url.origin !== location.origin ||
@@ -65,6 +126,7 @@
       batch.getEntries().forEach(checkResource));
     observer.observe({type:'resource', buffered:true});
   }
+  performance.getEntriesByType?.('resource').forEach(checkResource);
   function flag(code) {
     return String.fromCodePoint(...[...code].map(c => c.charCodeAt(0) + 127397));
   }
@@ -155,7 +217,10 @@
   const [priority,reserve,trigger] = strategy.querySelectorAll('input');
   const usage = document.createElement('small');
   usage.className = 'usage';
-  status.before(strategy,controls,speedBox);
+  const queueLine = document.createElement('small');
+  queueLine.className = 'queue';
+  queueLine.setAttribute('role','status');
+  status.before(strategy,controls,speedBox,queueLine);
   title.before(usage);
   status.after(journal);
   const [speed,slider] = speedBox.querySelectorAll('input');
@@ -469,7 +534,6 @@
         holds[activeId] <= 0 || holds[activeId] >= 10*goal.valueAsNumber)
       { activeId = null; notice = '等待新目標'; return; }
 
-    if (!nativeReady()) return;
     const m = game.mt;
     if (!m.connected || m.myIdx !== team || m.me?.nation !== nation ||
         m.owner?.[activeId] !== team || m.hold?.[activeId] !== holds[activeId]) {
@@ -528,6 +592,7 @@
     if (!d || (ws !== s && event !== 'hello' && ws?.readyState === 1)) return;
     if (ws !== s || event === 'hello') {
       if (pending || uncertain || sequence !== ack) stop('斷線前有未確認操作，已停止');
+      receivedHello = false;
       resumeCode = null;
       activeId = null;
       if (!wanted && !uncertain && !offline && !ws) notice='僅監看';
@@ -550,6 +615,7 @@
       owners = []; holds = []; clicks = [];
     }
     if (event === 'hello') {
+      receivedHello = true;
       nation = d.me?.nation;
       localStart = Date.now();
       serverStart = Number.isFinite(d.now) ? d.now : undefined;
@@ -676,9 +742,13 @@
     title.textContent = offline ? '已斷線，等待重連' :
       !holds.length ? '等待初始化資料' : !codes ? '等待國碼對照表' :
       team < 0 ? '等待選擇勢力' : '被攻擊中 · ' + rows.length + '　控制度 ↑';
+    const compatible = nativeReady();
     begin(team);
     if (enabled) updateUsage();
-    try { defend(codes,team,rows); } catch { stop('無法確認遊戲狀態，已停止'); }
+    try {
+      if (compatible || pending) defend(codes,team,rows);
+      else if (enabled) { activeId = null; notice = '暫停防守 · 等待原生佇列'; }
+    } catch { stop('無法確認遊戲狀態，已停止'); }
     const remaining = enabled && !offline && team>=0 && !aliens?.on ? remainingRest(team,Date.now()) : 0;
     status.textContent = versionPrefix + (remaining ? restLabel(remaining)+' · ' : '') + notice;
     const current = enabled && activeId !== null ? activeCode : null;
