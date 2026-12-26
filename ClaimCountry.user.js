@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.8
+// @version      1.9
 // @description  點數與戰況監看，可手動啟用 WebSocket 防守
 // @updateURL    https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @downloadURL  https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
@@ -159,6 +159,20 @@
   setSpeed(read('interval'));
   slider.oninput = () => { setSpeed(slider.value); schedule(); };
   speed.onchange = () => { setSpeed(speed.value); schedule(); };
+  const counters = document.createElement('small');
+  counters.className = 'counts';
+  change.after(counters);
+  let sentCount = 0, paidCount = 0;
+  try {
+    const pair = JSON.parse(sessionStorage.getItem('claimWatch.counts'));
+    if (Array.isArray(pair) && pair.length === 2 && pair.every(Number.isSafeInteger)
+        && pair[0] >= pair[1] && pair[1] >= 0) [sentCount,paidCount] = pair;
+  } catch {}
+  function updateCounts() {
+    counters.textContent = '自動送出 '+sentCount+' 次 · 已確認扣點 '+paidCount+' 次';
+    try { sessionStorage.setItem('claimWatch.counts',JSON.stringify([sentCount,paidCount])); } catch {}
+  }
+  updateCounts();
   const records = journal.querySelector('ol');
   let entries = [];
   try {
@@ -216,7 +230,7 @@
     toggle.textContent = '啟動防守';
     toggle.classList.remove('running');
     notice = reason;
-    status.textContent = 'v1.8 · ' + reason;
+    status.textContent = 'v1.9 · ' + reason;
   }
   goal.onchange = () => {
     if (!goal.value || !goal.validity.valid) goal.value = '99';
@@ -234,7 +248,7 @@
     goal.onchange();
     setSpeed(speed.value);
     if (!confirm('只防守台灣控制的領土，補到 ' + goal.value +
-        '% 再換目標。最短間隔 '+effective()+' ms，重連後可能自動繼續。可能用完所有點數，回補後會繼續。遊戲可能限制自動點擊。確定啟動？')) return;
+        '% 再換目標。最短間隔 '+effective()+' ms，切換分頁仍會持續扣點，重連後可能自動繼續。可能用完所有點數，回補後會繼續。遊戲可能限制自動點擊。確定啟動？')) return;
     enabled = true;
     notice = '等待戰況';
     goal.disabled = true;
@@ -289,7 +303,6 @@
     }
     if (activeId !== null && (owners[activeId] !== team || holds[activeId] >= 10*goal.valueAsNumber))
       activeId = null;
-    if (document.hidden) { notice='分頁隱藏，待命'; return; }
     if (resting || aliens?.on) { notice='等待遊戲限制解除'; return; }
     if (total === undefined || total <= 0) { notice='等待點數回補'; return; }
     if (goal.valueAsNumber < 1 || goal.valueAsNumber > 100 || !Number.isInteger(goal.valueAsNumber)) return stop('目標值無效');
@@ -323,7 +336,9 @@
     lastSent = now;
     notice = '防守 ' + label(activeCode);
     try { senders.get(ws)('42'+JSON.stringify(message)); }
-    catch { stop('傳送失敗，已停止'); }
+    catch { stop('傳送失敗，已停止'); return; }
+    sentCount++;
+    updateCounts();
   }
 
   function snapshot(data, initial) {
@@ -391,8 +406,10 @@
         if (enabled) stop('其他操作變更序號，已停止');
         sequence = ack;
       }
-      if (pending && d.ack === pending.seq && Number.isSafeInteger(d.total) && d.total >= 0 && d.total < pending.before) {
+      if (pending && !pending.paid && d.ack === pending.seq && Number.isSafeInteger(d.total) && d.total >= 0 && d.total < pending.before) {
         pending.paid = true;
+        paidCount++;
+        updateCounts();
         pending.after = d.total;
       }
     }
@@ -480,7 +497,7 @@
       !holds.length ? '等待初始化資料' : !codes ? '等待國碼對照表' :
       team < 0 ? '等待選擇勢力' : '被攻擊中 · ' + rows.length + '　控制度 ↑';
     try { defend(codes,team,rows); } catch { stop('無法確認遊戲狀態，已停止'); }
-    status.textContent = 'v1.8 · ' + notice;
+    status.textContent = 'v1.9 · ' + notice;
     const key = JSON.stringify(rows);
     if (previous === key) return;
     previous = key;
