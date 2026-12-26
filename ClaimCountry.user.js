@@ -260,8 +260,7 @@
     const clock = [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]
       .map(n=>String(n).padStart(2,'0')).join(':');
     const spent = paidCount-baseline;
-    const rate = seconds ? Math.round(spent*3600/seconds) : 0;
-    usage.textContent = '運行 '+clock+' · '+spent+' 點 · 平均 '+rate+' 點/時';
+    usage.textContent = '運行 '+clock+' · 已消耗 '+spent+' 點';
   }
   function stop(reason) {
     if (enabled) updateUsage();
