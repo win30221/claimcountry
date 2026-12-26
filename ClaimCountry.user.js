@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.9
+// @version      1.10
 // @description  點數與戰況監看，可手動啟用 WebSocket 防守
 // @updateURL    https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @downloadURL  https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
@@ -92,7 +92,7 @@
     .fold{float:right;padding:1px 6px;background:#233954;font-size:12px}
     summary{cursor:pointer;color:#9ddaff}
     ol{padding:0;margin:4px 0;max-height:22vh;overflow:auto;text-align:left;list-style:none}
-    li{font-size:12px;padding:4px 0;border-top:1px solid #26364a}
+    li{display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-top:1px solid #26364a}
     .compact :is(header,main,aside,details,footer label,small:first-of-type){display:none}
     .compact footer{display:inline-flex;margin:0 8px;padding:0;border:0}
     .compact footer button{padding:2px 6px;font-size:12px}
@@ -111,11 +111,10 @@
   controls.innerHTML = `<label>補到 <input type="number" min="1" max="100" step="1" value="99"> %</label>
     <button type="button">啟動防守</button>`;
   const speedBox = document.createElement('aside');
-  speedBox.innerHTML = `<label>防守間隔 <input type="number" min="100" max="5000" step="1" value="1000"> ms</label>
-    <input aria-label="防守間隔" type="range" min="100" max="5000" step="1" value="1000">
-    <small></small>`;
+  speedBox.innerHTML = `<label>防守間隔 <input type="number" min="100" max="500" step="1" value="100"> 毫秒（ms）</label>
+    <input aria-label="防守間隔" type="range" min="100" max="500" step="1" value="100">`;
   const journal = document.createElement('details');
-  journal.innerHTML = '<summary>防守紀錄</summary><ol></ol><button type="button">清除紀錄</button>';
+  journal.innerHTML = '<summary>各國防守統計</summary><ol></ol><button type="button">清除各國統計</button>';
   const fold = document.createElement('button');
   fold.className = 'fold';
   fold.type = 'button';
@@ -123,11 +122,10 @@
   status.before(controls,speedBox);
   status.after(journal);
   const [speed,slider] = speedBox.querySelectorAll('input');
-  const timing = speedBox.querySelector('small');
   const goal = controls.querySelector('input');
   const toggle = controls.querySelector('button');
   const panel = root.querySelector('section');
-  let interval = 1000, delay = Infinity, timer;
+  let interval = 100, delay = Infinity, timer;
   function save(key,value) {
     try { localStorage.setItem('claimWatch.'+key,String(value)); } catch {}
   }
@@ -145,16 +143,10 @@
   const saved = Number(read('goal'));
   if (Number.isInteger(saved) && saved>=1 && saved<=100) goal.value=saved;
   const effective = () => Math.max(interval,delay);
-  function showTiming() {
-    timing.textContent = Number.isFinite(delay) && !offline
-      ? '最快每 '+effective()+' ms 一次 · 仍須等待回覆'
-      : '等待遊戲速率設定';
-  }
   function setSpeed(value) {
-    if (value) interval = Math.max(100,Math.min(5000,Math.round(Number(value)||1000)));
+    if (value) interval = Math.max(100,Math.min(500,Math.round(Number(value)||100)));
     speed.value = slider.value = interval;
     save('interval',interval);
-    showTiming();
   }
   setSpeed(read('interval'));
   slider.oninput = () => { setSpeed(slider.value); schedule(); };
@@ -174,32 +166,45 @@
   }
   updateCounts();
   const records = journal.querySelector('ol');
-  let entries = [];
+  const stats = new Map();
+  const statsKey = 'claimWatch.countryClicks';
+  function countClick(name) {
+    stats.set(name,(stats.get(name) || 0)+1);
+  }
   try {
-    const a = JSON.parse(sessionStorage.getItem('claimWatch.log')||'[]');
-    if (Array.isArray(a)) entries = a.filter(x=>typeof x==='string').slice(0,50);
+    const savedStats = JSON.parse(sessionStorage.getItem(statsKey));
+    if (Array.isArray(savedStats)) {
+      for (const row of savedStats) {
+        if (Array.isArray(row) && typeof row[0] === 'string' && Number.isSafeInteger(row[1]) && row[1]>0)
+          stats.set(row[0],row[1]);
+      }
+    } else {
+      // 舊版的未確認紀錄可能包含傳送失敗，只匯入已確認扣點的項目。
+      const old = JSON.parse(sessionStorage.getItem('claimWatch.log'));
+      if (Array.isArray(old)) for (const line of old) {
+        const match = typeof line === 'string' && line.match(/^\S+ (.+?) (?:已確認|扣點已確認，戰況未確認) · /);
+        if (match) countClick(match[1]);
+      }
+    }
   } catch {}
-  function writeLog() {
-    journal.querySelector('summary').textContent = '防守紀錄 · '+entries.length+' / 50';
-    records.replaceChildren(...entries.map(text=>{
-      const li=document.createElement('li');
-      li.textContent=text;
+  function showStats() {
+    const rows = [...stats].sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],'zh-TW'));
+    journal.querySelector('summary').textContent = '各國防守統計 · '+rows.length+' 國';
+    records.replaceChildren(...rows.map(([name,count])=>{
+      const li = document.createElement('li');
+      const value = document.createElement('b');
+      value.textContent = count+' 次';
+      li.append(name,value);
       return li;
     }));
-    try { sessionStorage.setItem('claimWatch.log',JSON.stringify(entries)); } catch {}
+    try { sessionStorage.setItem(statsKey,JSON.stringify(rows)); } catch {}
   }
-  function record(result) {
-    if (!pending) return;
-    const p=pending;
-    const time = new Date(p.at).toLocaleTimeString('zh-TW',{hour12:false});
-    const detail = p.paid ? ' · '+p.before+'→'+p.after+' 點' : '';
-    const state = p.updated ? ' · '+p.hold/10+'→'+p.latest/10+'%' : '';
-    entries.unshift(time+' '+p.name+' '+result+detail+state);
-    entries.length=Math.min(entries.length,50);
-    writeLog();
-  }
-  journal.querySelector('button').onclick = () => { entries=[]; writeLog(); };
-  writeLog();
+  journal.querySelector('button').onclick = () => {
+    if (!confirm('清除各國統計？上方自動送出與扣點總數會保留。')) return;
+    stats.clear();
+    showStats();
+  };
+  showStats();
 
   // 回覆齊備後精確安排下一次檢查；不補送延遲期間的操作。
   function schedule() {
@@ -211,7 +216,6 @@
   function settle() {
     if (!pending?.paid || !pending.updated) return;
     notice = pending.name + ' · 扣點已確認';
-    record('已確認');
     pending = null;
     schedule();
   }
@@ -222,7 +226,6 @@
     enabled = false;
     clearTimeout(timer);
     if (pending) {
-      record(pending.paid ? '扣點已確認，戰況未確認' : '結果未確認');
       if (!pending.paid) uncertain = true;
     }
     activeId = pending = null;
@@ -230,7 +233,7 @@
     toggle.textContent = '啟動防守';
     toggle.classList.remove('running');
     notice = reason;
-    status.textContent = 'v1.9 · ' + reason;
+    status.textContent = 'v1.10 · ' + reason;
   }
   goal.onchange = () => {
     if (!goal.value || !goal.validity.valid) goal.value = '99';
@@ -248,7 +251,7 @@
     goal.onchange();
     setSpeed(speed.value);
     if (!confirm('只防守台灣控制的領土，補到 ' + goal.value +
-        '% 再換目標。最短間隔 '+effective()+' ms，切換分頁仍會持續扣點，重連後可能自動繼續。可能用完所有點數，回補後會繼續。遊戲可能限制自動點擊。確定啟動？')) return;
+        '% 再換目標。最短間隔 '+effective()+' 毫秒（ms），切換分頁仍會持續扣點，重連後可能自動繼續。可能用完所有點數，回補後會繼續。遊戲可能限制自動點擊。確定啟動？')) return;
     enabled = true;
     notice = '等待戰況';
     goal.disabled = true;
@@ -331,13 +334,15 @@
     // 每批一點，不模擬滑鼠或觸控，不填造人為輸入間隔。
     const seq = sequence + 1;
     const message = ['c', [[activeId,1]], seq, 1, 0, 0];
-    pending = {before:total,at:now,paid:false,updated:false,seq,hold:holds[activeId],name:label(activeCode)};
+    pending = {before:total,at:now,paid:false,updated:false,seq,name:label(activeCode)};
     sequence = seq;
     lastSent = now;
     notice = '防守 ' + label(activeCode);
     try { senders.get(ws)('42'+JSON.stringify(message)); }
     catch { stop('傳送失敗，已停止'); return; }
     sentCount++;
+    countClick(pending.name);
+    showStats();
     updateCounts();
   }
 
@@ -410,7 +415,6 @@
         pending.paid = true;
         paidCount++;
         updateCounts();
-        pending.after = d.total;
       }
     }
     if (event === 't' && Array.isArray(d.d)) {
@@ -422,7 +426,6 @@
         lastMap = Date.now();
         if (pending && activeId === id) {
           pending.updated = true;
-          pending.latest = hold;
         }
         owners[id] = owner;
         holds[id] = hold;
@@ -480,7 +483,6 @@
 
   let previous;
   function render() {
-    showTiming();
     points.textContent = total === undefined ? '等待點數…' : '⚡ 目前點數 ' + total;
     change.textContent = total === undefined ? '' :
       '最近變化 ' + delta + '　連線淨變化 ' + signed(total - start);
@@ -497,7 +499,7 @@
       !holds.length ? '等待初始化資料' : !codes ? '等待國碼對照表' :
       team < 0 ? '等待選擇勢力' : '被攻擊中 · ' + rows.length + '　控制度 ↑';
     try { defend(codes,team,rows); } catch { stop('無法確認遊戲狀態，已停止'); }
-    status.textContent = 'v1.9 · ' + notice;
+    status.textContent = 'v1.10 · ' + notice;
     const key = JSON.stringify(rows);
     if (previous === key) return;
     previous = key;
