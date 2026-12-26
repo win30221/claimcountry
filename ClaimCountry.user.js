@@ -129,7 +129,7 @@
   const strategy = document.createElement('fieldset');
   strategy.innerHTML = `<label><input type="checkbox" checked>台灣優先</label>
     <label>保留 <input type="number" min="0" step="1" value="0"> 點</label>
-    <label>低於 <input type="number" min="1" max="100" step="1" value="95"> %</label>`;
+    <label>低於 <input type="number" min="1" max="100" step="1" value="99"> %</label>`;
   const [priority,reserve,trigger] = strategy.querySelectorAll('input');
   const usage = document.createElement('small');
   usage.className = 'usage';
@@ -162,7 +162,7 @@
   priority.checked = read('priority') !== 'false';
   priority.onchange = () => save('priority',priority.checked);
   reserve.value = read('reserve') || '0';
-  trigger.value = read('trigger') || String(Math.min(95,goal.valueAsNumber));
+  trigger.value = read('trigger') || String(Math.min(99,goal.valueAsNumber));
   function validSettings() {
     return [reserve,trigger,goal].every(el=>el.validity.valid && Number.isSafeInteger(el.valueAsNumber))
       && trigger.valueAsNumber <= goal.valueAsNumber;
