@@ -244,8 +244,8 @@
     timer=setTimeout(render,Math.max(0,due-Date.now()));
   }
   function settle() {
-    if (!pending?.paid || !pending.updated) return;
-    notice = pending.name + ' · 扣點已確認';
+    if (!pending?.acked || !pending.updated) return;
+    notice = pending.name + (pending.paid ? ' · 扣點已確認' : ' · 序號已確認，未觀察到扣點');
     pending = null;
     schedule();
   }
@@ -272,7 +272,7 @@
     enabled = false;
     clearTimeout(timer);
     if (pending) {
-      if (!pending.paid) uncertain = true;
+      if (!pending.acked) uncertain = true;
     }
     activeId = pending = null;
 
@@ -364,12 +364,14 @@
         (activeId !== null && activeCode !== codes[activeId]))
       return stop('勢力或國碼變動，已停止');
     if (uncertain) return stop('序號不同步，請重新整理');
-    if (pending) {
-      notice = now-pending.at > 6000 ? '暫停 · 等待伺服器確認，不重送' : '等待確認 · '+pending.name;
-      return;
-    }
+    // 解除目標標記與確認上一筆操作分開處理。
     if (activeId !== null && (owners[activeId] !== team || holds[activeId] >= 10*goal.valueAsNumber))
       activeId = null;
+    if (pending) {
+      const waiting = pending.acked ? '領土更新' : '操作序號 #'+pending.seq;
+      notice = pending.name+' · 等待'+waiting+(now-pending.at > 6000 ? '，不重送' : '');
+      return;
+    }
     if (resting || aliens?.on) { notice='等待遊戲限制解除'; return; }
     if (!validSettings()) { notice='設定無效 · 請填整數，觸發值不可高於目標'; return; }
     if (total === undefined || total <= reserve.valueAsNumber) { notice='等待回補 · 保留 '+reserve.value+' 點'; return; }
@@ -411,7 +413,7 @@
     // 每批一點，不模擬滑鼠或觸控，不填造人為輸入間隔。
     const seq = sequence + 1;
     const message = ['c', [[activeId,1]], seq, 1, 0, 0];
-    pending = {before:total,at:now,paid:false,updated:false,seq,name:label(activeCode)};
+    pending = {id:activeId,acked:false,before:total,at:now,paid:false,updated:false,seq,name:label(activeCode)};
     sequence = seq;
     lastSent = now;
     notice = '防守 ' + label(activeCode);
@@ -429,6 +431,8 @@
     lastMap = Date.now();
     owners = data.o.slice();
     holds = data.h.slice();
+    if (!initial && pending && Number.isInteger(owners[pending.id]) &&
+        Number.isFinite(holds[pending.id])) pending.updated = true;
     // s.f 是易主次數。snap 更新歸屬、控制度，保留最近的點擊人數。
     if (initial || clicks.length !== holds.length) clicks = Array(holds.length).fill(0);
   }
@@ -489,10 +493,14 @@
         if (enabled) stop('其他操作變更序號，已停止');
         sequence = ack;
       }
-      if (pending && !pending.paid && d.ack === pending.seq && Number.isSafeInteger(d.total) && d.total >= 0 && d.total < pending.before) {
-        pending.paid = true;
-        paidCount++;
-        updateCounts();
+      if (pending && d.ack === pending.seq) {
+        pending.acked = true;
+        // 同時回補可抵銷扣點，餘額下降只用於統計。
+        if (!pending.paid && Number.isSafeInteger(d.total) && d.total >= 0 && d.total < pending.before) {
+          pending.paid = true;
+          paidCount++;
+          updateCounts();
+        }
       }
     }
     if (event === 't' && Array.isArray(d.d)) {
@@ -502,7 +510,7 @@
         if (!Number.isInteger(id) || id < 0 || id >= holds.length ||
             !Number.isInteger(owner) || !Number.isFinite(hold)) continue;
         lastMap = Date.now();
-        if (pending && activeId === id) {
+        if (pending && pending.id === id) {
           pending.updated = true;
         }
         owners[id] = owner;
