@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.2
+// @version      1.3
 // @match        https://claimcountry.world/*
 // @run-at       document-start
 // @grant        none
@@ -11,6 +11,38 @@
   const maps = new Map();
   const zh = new Intl.DisplayNames(['zh-TW'], {type:'region'});
   const special = {TW:'台灣', CN:'中國', HK:'香港', MO:'澳門', XK:'科索沃'};
+
+  const official = new Map();
+  const seen = new Set();
+  async function checkFlags(entry) {
+    const url = new URL(entry.name, location.href);
+    if (url.origin !== location.origin ||
+        !/^\/assets\/flags-[\w-]+\.js$/.test(url.pathname) ||
+        seen.has(url.href)) return;
+    seen.add(url.href);
+    try {
+      const r = await window.fetch(url.href, {
+        mode:'same-origin', cache:'only-if-cached'
+      });
+      if (!r.ok) return;
+      const text = await r.text();
+      const codes = Array.from(
+        text.matchAll(/(?:\{|,)\s*([A-Z]{2}):\s*\[\s*[`"']/g),
+        m => m[1]
+      );
+      if (codes.length && codes.length === new Set(codes).size &&
+          codes.includes('TW') && codes.includes('CA'))
+        official.set(codes.length, codes);
+    } catch {}
+  }
+  if (window.PerformanceObserver) {
+    const observer = new PerformanceObserver(batch =>
+      batch.getEntries().forEach(checkFlags));
+    observer.observe({type:'resource', buffered:true});
+  }
+  function flag(code) {
+    return String.fromCodePoint(...[...code].map(c => c.charCodeAt(0) + 127397));
+  }
 
   function readMap(data) {
     const g = data?.objects?.c?.geometries;
@@ -119,7 +151,7 @@
     points.textContent = total === undefined ? '等待點數…' : '⚡ 目前點數 ' + total;
     change.textContent = total === undefined ? '' :
       '最近變化 ' + delta + '　連線淨變化 ' + signed(total - start);
-    const codes = maps.get(count);
+    const codes = official.get(count) ?? maps.get(count);
     const team = codes?.indexOf(nation) ?? -1;
     const ids = offline ? [] : fronts ?? [...fights.keys()].filter(id =>
       team >= 0 && fights.get(id) === team);
@@ -131,7 +163,7 @@
     const rows = ids.map(id => {
       const c = codes?.[id];
       const name = c ? special[c] || zh.of(c) : '領土 ID ' + id;
-      return [name, Number.isFinite(hp[id]) ? hp[id] / 10 : null];
+      return [c ? flag(c) + " " + name : name, Number.isFinite(hp[id]) ? hp[id] / 10 : null];
     }).sort((a,b) => (a[1] ?? 101) - (b[1] ?? 101));
     const key = JSON.stringify(rows);
     if (previous === key) return;
@@ -142,6 +174,8 @@
       const line = document.createElement('div');
       const num = document.createElement('b');
       num.textContent = value === null ? '—' : value + '%';
+      num.style.color = value === null ? '#94a3b8' : value < 50 ? '#ff5555' :
+        value < 80 ? '#fb923c' : value < 99 ? '#facc15' : '#4ade80';
       line.append(name,num);
       list.append(line);
     }
