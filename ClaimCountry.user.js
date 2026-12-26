@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.11.0
+// @version      1.11.1
 // @description  點數與戰況監看，預設自動防守台灣勢力，會消耗點數
 // @updateURL    https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @downloadURL  https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
@@ -11,6 +11,9 @@
 // ==/UserScript==
 (() => {
   'use strict';
+  // @grant none 下部分管理器不提供 GM_info。
+  const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || '1.11.1';
+  const versionPrefix = 'v' + version + ' · ';
   const maps = new Map();
   const zh = new Intl.DisplayNames(['zh-TW'], {type:'region'});
   const special = {TW:'台灣', CN:'中國', HK:'香港', MO:'澳門', XK:'科索沃'};
@@ -278,7 +281,7 @@
     toggle.textContent = '啟動防守';
     toggle.classList.remove('running');
     notice = reason;
-    status.textContent = 'v1 · ' + reason;
+    status.textContent = versionPrefix + reason;
   }
   function arm() {
     wanted = true;
@@ -586,7 +589,7 @@
     begin(team);
     if (enabled) updateUsage();
     try { defend(codes,team,rows); } catch { stop('無法確認遊戲狀態，已停止'); }
-    status.textContent = 'v1 · ' + notice;
+    status.textContent = versionPrefix + notice;
     const current = enabled && activeId !== null ? activeCode : null;
     if (current && !rows.some(([code])=>code===current)) {
       rows.push([current,holds[activeId]]);
