@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.1
+// @version      1.2
 // @match        https://claimcountry.world/*
 // @run-at       document-start
 // @grant        none
@@ -12,8 +12,26 @@
   const zh = new Intl.DisplayNames(['zh-TW'], {type:'region'});
   const special = {TW:'台灣', CN:'中國', HK:'香港', MO:'澳門', XK:'科索沃'};
 
-  const fixed = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BR BS BT BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CU CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GG GH GL GM GN GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RO RS RU RW SA SB SC SD SE SG SH SI SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TL TM TN TO TR TT TW TZ UA UG US UY UZ VA VC VE VG VI VN VU WF WS XK YE ZA ZM ZW'.split(' ');
-  maps.set(fixed.length, fixed);
+  function readMap(data) {
+    const g = data?.objects?.c?.geometries;
+    if (!Array.isArray(g) || !g.length) return;
+    const codes = g.map(x => x.properties?.iso);
+    if (!codes.every(c => /^[A-Z]{2}$/.test(c))) return;
+    if (new Set(codes).size !== codes.length) return;
+    maps.set(codes.length, codes.sort());
+  }
+
+  const fetch0 = window.fetch;
+  window.fetch = function(...args) {
+    const result = fetch0.apply(this,args);
+    result.then(r => {
+      const u = new URL(r.url);
+      if (r.ok && u.origin === location.origin &&
+          /\/world-[^/]+\.json$/i.test(u.pathname))
+        return r.clone().json().then(readMap);
+    }).catch(() => {});
+    return result;
+  };
 
   const box = document.createElement('div');
   box.style.cssText = `position:fixed;top:10px;left:50%;transform:translateX(-50%);
