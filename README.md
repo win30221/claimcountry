@@ -13,10 +13,10 @@
 ## 安裝與更新
 
 1. 安裝 [Tampermonkey](https://www.tampermonkey.net/)，允許執行使用者腳本。
-2. 點上方安裝連結。腳本版本已重設為 1，管理器可能視為降版。請手動確認覆蓋，並確認只啟用一份。若只看到文字，可複製全文覆蓋原腳本並儲存。
+2. 首次安裝請點上方連結。已安裝的使用者請確認 Tampermonkey 的腳本更新檢查已開啟，並只啟用一份腳本。
 3. 重新整理 [ClaimCountry](https://claimcountry.world/)。選擇台灣勢力，等遊戲連線和國碼資料就緒。請只使用一個遊戲分頁。支援 Web Locks 時，其他分頁會停止自動防守。
 
-安裝網址固定指向 main 分支。Tampermonkey 透過 @updateURL 檢查版本，透過 @downloadURL 下載腳本。同版或降版請手動安裝。
+面板固定顯示 v1。每次發佈腳本時，維護者需遞增標頭的 `@version`，保持 `@updateURL` 和 `@downloadURL` 指向 main 分支的同一份腳本。Tampermonkey 依設定定期檢查並更新。若要立即取得新版，可在管理面板執行「檢查更新」。更新後重新整理遊戲頁面即可套用。
 
 ## 防守設定
 
