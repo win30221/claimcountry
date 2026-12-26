@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.6
-// @description  點數與戰況監看，可手動啟用台灣自動防守
+// @version      1.7
+// @description  點數與戰況監看，可手動啟用 WebSocket 防守
 // @updateURL    https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @downloadURL  https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @match        https://claimcountry.world/*
@@ -74,7 +74,7 @@
   const root = box.attachShadow({mode:'closed'});
   root.innerHTML = `<style>
     section{background:#101a2ef5;color:#edf6ff;border:1px solid #405675;
-      padding:10px 14px;border-radius:13px;font:14px/1.7 system-ui;
+      padding:10px 14px;border-radius:13px;font:14px/1.6 system-ui;
       font-variant-numeric:tabular-nums;text-align:center}
     small{color:#afc5df;display:block}
     main{max-height:32vh;overflow:auto;pointer-events:auto}
@@ -110,12 +110,13 @@
   const label = code => special[code] || zh.of(code);
   function stop(reason) {
     enabled = false;
+    if (pending && !pending.paid) uncertain = true;
     activeId = pending = null;
     goal.disabled = false;
     toggle.textContent = '啟動防守';
     toggle.classList.remove('running');
     notice = reason;
-    status.textContent = 'v1.6 · ' + reason;
+    status.textContent = 'v1.7 · ' + reason;
   }
   goal.onchange = () => {
     if (!goal.value || !goal.validity.valid) goal.value = '99';
@@ -123,6 +124,8 @@
   };
   toggle.onclick = () => {
     if (enabled) return stop('已停止');
+    if (uncertain) return stop('序號尚未確認，請重新整理');
+    if (!ready) return stop('尚未就緒、遊戲暫停或待驗證');
     if (offline || ws?.readyState !== 1 || nation !== 'TW' || total === undefined)
       return stop('等待台灣勢力與點數資料');
     const codes = official.get(holds.length) ?? maps.get(holds.length);
@@ -150,76 +153,76 @@
     },true);
   }
 
-  // 遊戲使用國旗圖集。由每面旗的顯示尺寸與背景偏移核對領土。
-  function matchesFlag(el,id) {
-    if (!el) return false;
-    const s = el.style;
-    const size = parseFloat(s.width);
-    const [w,h] = s.backgroundSize.split(/\s+/).map(parseFloat);
-    const [x,y] = s.backgroundPosition.split(/\s+/).map(parseFloat);
-    const cols = Math.round(w / size);
-    return size > 0 && cols > 0 && id < cols*Math.round(h/size) &&
-      Math.abs(x + id%cols*size) < 0.1 &&
-      Math.abs(y + Math.floor(id/cols)*size) < 0.1;
+  // 只在已收到 hello 的遊戲連線上操作，不建立新連線。
+  let sequence = 0, ack = 0, lastSent = 0, lastManual = 0;
+  let fronts, aliens, ready, delay, resting, uncertain = false;
+  const senders = new WeakMap();
+  function observeManual(s, data) {
+    if (s !== ws || typeof data !== 'string' || !data.startsWith('42["c",')) return;
+    lastManual = Date.now();
+    if (enabled) stop('偵測到手動點擊，已停止');
+    try {
+      const seq = JSON.parse(data.slice(2))[2];
+      if (!Number.isSafeInteger(seq) || seq <= sequence) uncertain = true;
+      else sequence = seq;
+    } catch { uncertain = true; }
   }
-
-  function selectFromList(id) {
-    const menu = [...document.querySelectorAll('nav.quick button.qbtn')].find(b =>
-      /^(被攻擊中|under attack)$/i.test(b.getAttribute('aria-label')?.trim()));
-    if (!menu || menu.disabled) return stop('找不到「被攻擊中」選單，已停止');
-    const before = new Set(document.querySelectorAll('#ui .panel'));
-    menu.click();
-    const panel = [...document.querySelectorAll('#ui .panel[role="dialog"]')]
-      .find(p => !before.has(p));
-    const matches = [...(panel?.querySelectorAll('.panel-body .list .lrow') || [])]
-      .filter(row => matchesFlag(row.querySelector(':scope > .flag'),id));
-    if (matches.length !== 1) return stop('無法確認領土，已停止');
-    matches[0].click();
-    nextAction = Date.now() + 800;
+  function available(id, team) {
+    if (aliens?.inv?.some(row => row[0] === id)) return false;
+    if (id === team) return true;
+    return fronts && (fronts.dm <= 0 || fronts.d.length < fronts.dm || fronts.d.includes(id));
   }
 
   function defend(codes,team,rows) {
     if (!enabled) return;
     const now = Date.now();
-    if (offline || ws?.readyState !== 1 || document.hidden || team !== activeTeam ||
-        nation !== 'TW' || (activeId !== null && activeCode !== codes[activeId]))
+    if (!ready || offline || ws?.readyState !== 1 || document.hidden ||
+        nation !== 'TW' || team !== activeTeam ||
+        (activeId !== null && activeCode !== codes[activeId]))
       return stop('連線或勢力變動，已停止');
     if (activeId !== null && owners[activeId] !== team)
       return stop('領土易主，已停止');
+    if (uncertain) return stop('序號不同步，請重新整理');
+    if (resting) return stop('遊戲休息限制，已停止');
+    if (aliens?.on) return stop('外星人入侵，已停止');
     if (pending) {
       if (pending.paid && pending.updated) pending = null;
-      else if (now - pending.at > 6000) return stop('未確認扣點與戰況，已停止');
+      else if (now - pending.at > 6000) return stop('未確認序號、扣點或戰況，已停止');
       else { notice = '等待確認 · ' + label(activeCode); return; }
     }
     if (activeId !== null && holds[activeId] >= 10*goal.valueAsNumber) activeId = null;
     if (total <= 0) { notice = '點數用完，等待回補'; return; }
+    if (goal.valueAsNumber < 1 || goal.valueAsNumber > 100 || !Number.isInteger(goal.valueAsNumber)) return stop('目標值無效');
     if (!allowed) return stop('遊戲未允許操作，已停止');
-    if (now < nextAction) return;
+    if (now < nextAction || now-lastSent < delay || now-lastManual < 1500) return;
     if (now-lastMap > 6000) return stop('戰況逾時，已停止');
-    if (document.querySelector('.panel.open,dialog[open],[role="dialog"][aria-modal="true"]'))
-      return stop('其他視窗開啟，已停止');
+    if (sequence !== ack) return stop('前一筆操作未確認，已停止');
     if (activeId === null) {
       const target = rows.find(([code,h]) =>
         owners[codes.indexOf(code)] === team && h < 10*goal.valueAsNumber);
       if (!target) { notice = '待命 · 無需防守'; return; }
       activeCode = target[0];
       activeId = codes.indexOf(activeCode);
-      notice = '選擇 ' + label(activeCode);
-      selectFromList(activeId);
+    }
+    if (!available(activeId, team)) {
+      notice = fronts ? '等待防守限制解除' : '等待戰線資料 myfr';
+      if (!selected(team,activeId)) activeId = null;
       return;
     }
-    const sheet = document.querySelector('section.sheet.open');
-    if (!matchesFlag(sheet?.querySelector('.head .flag'),activeId))
-      return stop('選取國家不符，已停止');
-    const button = sheet.querySelector('button.claim.defend:not(:disabled):not(.locked)');
-    if (!button || !button.getClientRects().length || button.getAttribute('aria-disabled') === 'true')
-      return stop('防守鍵不可用，已停止');
-    pending = {before:total,at:now,paid:false,updated:false};
-    nextAction = now + 1000;
+    if (ws.bufferedAmount > 0) { notice = '等待連線傳送完成'; return; }
+    if (owners[activeId] !== team || !Number.isFinite(holds[activeId]) ||
+        holds[activeId] <= 0 || holds[activeId] >= 10*goal.valueAsNumber)
+      return stop('目標狀態已變動，已停止');
+
+    // 每批一點，不模擬滑鼠或觸控，不填造人為輸入間隔。
+    const seq = sequence + 1;
+    const message = ['c', [[activeId,1]], seq, 1, 0, 0];
+    pending = {before:total,at:now,paid:false,updated:false,seq};
+    sequence = seq;
+    lastSent = now;
     notice = '防守 ' + label(activeCode);
-    // 透過遊戲既有的 Enter 處理器送出一次操作。
-    button.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true}));
-    if (button.classList.contains('nope')) stop('遊戲拒絕操作，已停止');
+    try { senders.get(ws)('42'+JSON.stringify(message)); }
+    catch { stop('傳送失敗，已停止'); }
   }
 
   function snapshot(data, initial) {
@@ -233,13 +236,24 @@
   }
 
   function receive(s, data) {
-    if (typeof data !== 'string' || !/^42\["(hello|me|snap|t)",/.test(data)) return;
+    if (s === ws && (data === '41' || data === '1' || (typeof data === 'string' &&
+        /^42\["(check|fatal|natSet|season)"/.test(data)))) {
+      ready = false;
+      stop('連線、驗證或遊戲狀態變動，請重新整理');
+      return;
+    }
+    if (typeof data !== 'string' || !/^42\["(hello|me|snap|t|myfr|aliens)",/.test(data)) return;
     let packet;
     try { packet = JSON.parse(data.slice(2)); } catch { return; }
     const [event,d] = packet;
     if (!d || (ws !== s && event !== 'hello' && ws?.readyState === 1)) return;
     if (ws !== s || event === 'hello') {
       stop('僅監看');
+      ready = false;
+      resting = false;
+      fronts = aliens = null;
+      sequence = ack = 0;
+      uncertain = false;
       allowed = false;
       lastMap = 0;
       ws = s;
@@ -250,9 +264,26 @@
     }
     if (event === 'hello') {
       nation = d.me?.nation;
+      const rate = d.rules?.clicksPerSecond;
+      ready = !d.paused && !d.turnstile && Number.isFinite(rate) && rate > 0;
+      delay = ready ? Math.max(1000,Math.ceil(1000/rate)+10) : Infinity;
+      aliens = d.aliens;
+      if (Number.isSafeInteger(d.me?.ack)) sequence = ack = d.me.ack;
       snapshot(d.s, true);
     }
     if (event === 'snap') snapshot(d, false);
+    if (event === 'aliens') aliens = d;
+    if (event === 'myfr') {
+      fronts = Array.isArray(d.d) && Number.isInteger(d.dm) ? d : null;
+    }
+    if (event === 'me' && Number.isSafeInteger(d.ack)) {
+      ack = Math.max(ack,d.ack);
+      if (ack > sequence) {
+        if (enabled) stop('其他操作變更序號，已停止');
+        sequence = ack;
+      }
+      if (pending && d.ack === pending.seq && d.total < pending.before) pending.paid = true;
+    }
     if (event === 't' && Array.isArray(d.d)) {
       for (const row of d.d) {
         if (!Array.isArray(row)) continue;
@@ -267,13 +298,13 @@
       }
     }
     const player = event === 'hello' ? d.me : event === 'me' ? d : null;
+    if (player && Number.isFinite(player.rest)) resting = player.rest > 0;
     if (typeof player?.canClick === 'boolean') allowed = player.canClick;
-    if (enabled && player?.why && !allowed && player.total !== 0) stop('遊戲限制操作，已停止');
+    if (enabled && player?.why && ((!allowed && player.total !== 0) || /bot|ban|check/i.test(player.why))) stop('遊戲限制操作，已停止');
     const n = event === 'hello' ? d.me?.total : event === 'me' ? d.total : null;
     if (Number.isSafeInteger(n) && n >= 0 && n !== total) {
       if (total === undefined) start = n;
       else delta = signed(n - total);
-      if (pending && event === 'me' && n < pending.before) pending.paid = true;
       total = n;
     }
   }
@@ -283,6 +314,13 @@
       const s = Reflect.construct(target,args,ctor);
       const url = new URL(s.url);
       if (url.host !== 'claimcountry.world' || url.pathname !== '/socket.io/') return s;
+      const send = s.send;
+      senders.set(s,send.bind(s));
+      s.send = function(data) {
+        const result = send.apply(this,arguments);
+        observeManual(this,data);
+        return result;
+      };
       s.addEventListener('message',e => receive(s,e.data));
       s.addEventListener('close',() => {
         if (ws !== s) return;
@@ -317,8 +355,8 @@
     title.textContent = offline ? '已斷線，等待重連' :
       !holds.length ? '等待初始化資料' : !codes ? '等待國碼對照表' :
       team < 0 ? '等待選擇勢力' : '被攻擊中 · ' + rows.length + '　控制度 ↑';
-    try { defend(codes,team,rows); } catch { stop('無法確認遊戲介面，已停止'); }
-    status.textContent = 'v1.6 · ' + notice;
+    try { defend(codes,team,rows); } catch { stop('無法確認遊戲狀態，已停止'); }
+    status.textContent = 'v1.7 · ' + notice;
     const key = JSON.stringify(rows);
     if (previous === key) return;
     previous = key;
