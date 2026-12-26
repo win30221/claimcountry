@@ -1,6 +1,9 @@
 // ==UserScript==
 // @name         ClaimCountry 點數與戰況
-// @version      1.3
+// @version      1.4
+// @description  顯示剩餘點數、被攻擊清單及戰況來源，僅供監看
+// @updateURL    https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
+// @downloadURL  https://raw.githubusercontent.com/win30221/claimcountry/main/ClaimCountry.user.js
 // @match        https://claimcountry.world/*
 // @run-at       document-start
 // @grant        none
@@ -83,6 +86,7 @@
   if (document.body) mount();
   else document.addEventListener('DOMContentLoaded',mount,{once:true});
 
+  let report;
   let ws, start, total, delta, hp, fronts, nation, count, offline=false;
   const fights = new Map();
   const signed = n => n > 0 ? '+' + n : String(n);
@@ -90,6 +94,7 @@
     hp = [];
     count = 0;
     fights.clear();
+    report = '尚無 myfr';
     fronts = null;
     nation = start = total = undefined;
     delta = '—';
@@ -118,8 +123,14 @@
           if (Array.isArray(d.s?.h)) hp = d.s.h.slice();
           count = hp.length;
         }
-        if (event === 'myfr' && Array.isArray(d.d))
-          fronts = [...new Set(d.d.filter(i => Number.isInteger(i) && i >= 0))];
+        if (event === 'myfr') {
+          const raw = d.d;
+          const parsed = Array.isArray(raw) ? raw.map(i =>
+            typeof i === 'string' && /^\d+$/.test(i) ? Number(i) : i) : null;
+          const ok = parsed?.every(i => Number.isSafeInteger(i) && i>=0 && (!count || i<count));
+          fronts = ok ? [...new Set(parsed)] : null;
+          report = ok ? 'myfr.d=[' + fronts.join(',') + ']' : 'myfr.d 格式未知';
+        }
         if (event === 't' && Array.isArray(d.d)) {
           for (const row of d.d) {
             if (!Array.isArray(row)) continue;
@@ -146,6 +157,44 @@
     }
   });
 
+  // 優先核對使用者目前打開的遊戲清單，不讀取聊天內容。
+  function visibleRows(codes) {
+    if (!document.body) return null;
+    const headings = document.evaluate('//text()[normalize-space(.)="被攻擊中"]',
+      document.body,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);
+    for (let i=0; i<headings.snapshotLength; i++) {
+      const head = headings.snapshotItem(i).parentElement;
+      if (!head.getClientRects().length || getComputedStyle(head).visibility==='hidden') continue;
+      for (let panel=head.parentElement; panel && panel!==document.body; panel=panel.parentElement) {
+        if (panel.matches('#app,#root')) break;
+        if (!panel.textContent.includes('控制度')) continue;
+        const names = new Map();
+        for (const c of codes || []) names.set(special[c] || zh.of(c),c);
+        const result = new Map();
+        const labels = document.evaluate('.//text()[contains(.,"控制度")]',panel,null,
+          XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);
+        for (let j=0; j<labels.snapshotLength; j++) {
+          let el = labels.snapshotItem(j).parentElement;
+          if (!el.getClientRects().length) continue;
+          for (; el && el!==panel; el=el.parentElement) {
+            const text = el.innerText || el.textContent;
+            if (text.split('控制度').length !== 2) break;
+            const m = text.match(/^([\s\S]*?)控制度\s*[:：]?\s*(\d+(?:\.\d+)?)\s*[%％]/);
+            if (!m || +m[2]>100) continue;
+            const name = m[1].replace(/[\u{1F1E6}-\u{1F1FF}]/gu,'').trim().replace(/^臺灣$/,'台灣');
+            if (!name || name.length>35 || /被攻擊中|[0-9%]/.test(name)) continue;
+            const c = names.get(name);
+            result.set(name, [c ? flag(c)+' '+name : name, +m[2]]);
+            break;
+          }
+        }
+        if (result.size && result.size === labels.snapshotLength) return [...result.values()];
+        break;
+      }
+    }
+    return null;
+  }
+
   let previous;
   function render() {
     points.textContent = total === undefined ? '等待點數…' : '⚡ 目前點數 ' + total;
@@ -153,18 +202,22 @@
       '最近變化 ' + delta + '　連線淨變化 ' + signed(total - start);
     const codes = official.get(count) ?? maps.get(count);
     const team = codes?.indexOf(nation) ?? -1;
-    const ids = offline ? [] : fronts ?? [...fights.keys()].filter(id =>
+    const panel = offline ? null : visibleRows(codes);
+    const possible = [...fights.keys()].filter(id =>
       team >= 0 && fights.get(id) === team);
+    const ids = offline ? [] : fronts?.length ? fronts : possible;
     title.textContent = offline ? '已斷線，等待重連' :
-      fronts !== null ? '被攻擊中 · ' + ids.length + '　控制度 ↑' :
-      ids.length ? '疑似被攻擊 · ' + ids.length : '等待戰況清單 myfr';
+      panel ? '遊戲清單 · ' + panel.length + '　控制度 ↑' :
+      fronts?.length ? '被攻擊中 · ' + ids.length + '　控制度 ↑' :
+      ids.length ? '疑似被攻擊 · ' + ids.length : '尚未偵測到戰況';
     status.textContent = offline || codes ? '' :
       count ? '等待符合 ' + count + ' 筆的地圖' : '等待 hello';
-    const rows = ids.map(id => {
+    if (!offline) status.textContent = [status.textContent,report,'七欄=['+possible.join(',')+']'].filter(Boolean).join(' · ');
+    const rows = (panel || ids.map(id => {
       const c = codes?.[id];
       const name = c ? special[c] || zh.of(c) : '領土 ID ' + id;
       return [c ? flag(c) + " " + name : name, Number.isFinite(hp[id]) ? hp[id] / 10 : null];
-    }).sort((a,b) => (a[1] ?? 101) - (b[1] ?? 101));
+    })).sort((a,b) => (a[1] ?? 101) - (b[1] ?? 101));
     const key = JSON.stringify(rows);
     if (previous === key) return;
     previous = key;
