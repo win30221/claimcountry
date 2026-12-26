@@ -17,10 +17,9 @@
 
 ## 面板狀態
 
-- **遊戲清單** 表示成功讀取已開啟的「被攻擊中」視窗，依控制度升序排列。
-- **被攻擊中** 表示目前使用非空的 myfr.d。**疑似被攻擊** 表示名單缺失、格式不符或為空，暫依戰況列推測。
-- 測試 v1.4 時請分別開啟、關閉遊戲清單，比對下方 myfr.d 與「七欄」兩組 ID。清單為空時的推測可能誤報。
-- **等待符合筆數的地圖** 表示國名對照尚未就緒。若持續只看到 ID，請在腳本啟用後重新整理，確認遊戲有載入地圖。
+- **被攻擊中** 依遊戲主程式的名單規則即時計算，無須開啟遊戲彈窗。己方控制且有點擊者或控制度低於 30% 的領土，以及失守本土，都會列入。
+- **點擊人數** 是領土上的 clickers，可能包含防守方。控制度按原值從低到高排序，同值時本土優先。
+- **等待國碼對照表** 表示尚未取得與領土數量相符的地圖或國碼模組。
 - **已斷線** 表示目前顯示的是最後收到的點數。重連後淨變化重新計算。
 
 ## 歷史版本
@@ -34,7 +33,8 @@
 | [v1.2](https://raw.githubusercontent.com/win30221/claimcountry/d51b8af2bfbe44aed7f1a6f8c6c8f5ff74f654fe44e3189a36c99416977a030f/ClaimCountry.user.js) | 從已載入的地圖動態產生國碼對照 |
 | [v1.3](https://raw.githubusercontent.com/win30221/claimcountry/8b9a297589fa6ef4dd816897ab62daeba03850d5d8b4aa6ea5b04dfcd2d77ae5/ClaimCountry.user.js) | 優先讀取遊戲快取中的國碼順序，加入國旗與控制度顏色 |
 | [v1.4](https://raw.githubusercontent.com/win30221/claimcountry/84a46b7411928b8b06afbeb3b2116c16e59626cad20ba5991538a0e786ddc893/ClaimCountry.user.js) | 診斷版，加入畫面清單核對、空清單備援與來源顯示 |
+| [v1.5](https://raw.githubusercontent.com/win30221/claimcountry/276d4e94eddcde2d7afcdac578d6d01b1b25aa247e71e46004563ed795fc8f5f/ClaimCountry.user.js) | 不開啟遊戲視窗也能顯示領土、點擊人數與控制度 |
 
 ## 驗證範圍
 
-v1.0 點數已在遊戲中核對。v1.4 使用地圖、國碼模組、初始化資料與模擬戰況進行離線測試。受攻擊名單與百分比仍待同時間的遊戲畫面核對。詳見[封包筆記](docs/packets.md)。
+v1.0 點數已在遊戲中核對。v1.5 依 app-CZiVe9F7.js 的清單條件實作，已離線測試四欄更新、失守本土、30% 邊界、局部更新、快照與斷線。仍需核對實際遊戲的即時顯示。詳見[封包筆記](docs/packets.md)。
