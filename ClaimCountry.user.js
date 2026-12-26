@@ -18,8 +18,29 @@
 
   const official = new Map();
   const seen = new Set();
-  async function checkFlags(entry) {
+  // 只重用本頁載入且已核對匯出介面的遊戲模組。
+  let appURL, game, loadingGame = false, gameError = '';
+  function nativeReady() {
+    if (gameError) { notice = gameError; return false; }
+    if (game) return true;
+    notice = '等待遊戲原生佇列';
+    if (appURL && !loadingGame) {
+      loadingGame = true;
+      import(appURL).then(mod => {
+        if (!mod.mt || typeof mod.V !== 'function' || typeof mod.J !== 'function')
+          throw new Error();
+        game = mod;
+      }).catch(() => { gameError = '無法使用原生佇列 · 僅監看'; });
+    }
+    return false;
+  }
+  async function checkResource(entry) {
     const url = new URL(entry.name, location.href);
+    if (url.origin === location.origin && /^\/assets\/app-[\w-]+\.js$/.test(url.pathname)) {
+      if (url.href === location.origin+'/assets/app-CZiVe9F7.js') appURL = url.href;
+      else gameError = '遊戲版本尚未核對 · 僅監看';
+      return;
+    }
     if (url.origin !== location.origin ||
         !/^\/assets\/flags-[\w-]+\.js$/.test(url.pathname) ||
         seen.has(url.href)) return;
@@ -41,7 +62,7 @@
   }
   if (window.PerformanceObserver) {
     const observer = new PerformanceObserver(batch =>
-      batch.getEntries().forEach(checkFlags));
+      batch.getEntries().forEach(checkResource));
     observer.observe({type:'resource', buffered:true});
   }
   function flag(code) {
@@ -362,15 +383,24 @@
     if (!Number.isFinite(end) || end<=0 || !(lockMinutes>0 && defendMinutes>0)) return false;
     return end-lockMinutes*60000 > serverTime(now)-defendMinutes*60000;
   }
-  const senders = new WeakMap();
-  function observeManual(s, data) {
+  // 只讀取遊戲已送出的批次，序號由遊戲管理。
+  function observeBatch(s, data) {
     if (s !== ws || typeof data !== 'string' || !data.startsWith('42["c",')) return;
-    lastManual = Date.now();
-    if (pending) uncertain = true;
     try {
-      const seq = JSON.parse(data.slice(2))[2];
-      if (!Number.isSafeInteger(seq) || seq <= sequence) uncertain = true;
-      else sequence = seq;
+      const [,rows,seq] = JSON.parse(data.slice(2));
+      if (!Number.isSafeInteger(seq) || seq <= sequence || !Array.isArray(rows)) {
+        uncertain = true;
+        return;
+      }
+      sequence = seq;
+      if (pending && pending.seq === null && rows.some(row => row[0] === pending.id && row[1] > 0)) {
+        pending.seq = seq;
+        pending.at = Date.now();
+        if (rows.length === 1 && rows[0][1] === 1) return;
+        pending.mixed = true;
+      }
+      if (pending && !pending.acked) pending.mixed = true;
+      lastManual = Date.now();
     } catch { uncertain = true; }
   }
   function available(id, team) {
@@ -392,7 +422,7 @@
       activeId = null;
     if (activeId !== null && !canDefendNow(activeId,team,now)) activeId = null;
     if (pending) {
-      const waiting = pending.acked ? '領土更新' : '操作序號 #'+pending.seq;
+      const waiting = pending.seq === null ? '原生佇列送出' : pending.acked ? '領土更新' : '操作序號 #'+pending.seq;
       notice = pending.name+' · 等待'+waiting+(now-pending.at > 6000 ? '，不重送' : '');
       return;
     }
@@ -439,15 +469,26 @@
         holds[activeId] <= 0 || holds[activeId] >= 10*goal.valueAsNumber)
       { activeId = null; notice = '等待新目標'; return; }
 
-    // 每批一點，不模擬滑鼠或觸控，不填造人為輸入間隔。
-    const seq = sequence + 1;
-    const message = ['c', [[activeId,1]], seq, 1, 0, 0];
-    pending = {id:activeId,acked:false,before:total,at:now,paid:false,updated:false,seq,name:label(activeCode)};
-    sequence = seq;
+    if (!nativeReady()) return;
+    const m = game.mt;
+    if (!m.connected || m.myIdx !== team || m.me?.nation !== nation ||
+        m.owner?.[activeId] !== team || m.hold?.[activeId] !== holds[activeId]) {
+      notice = '等待遊戲同步勢力與戰況';
+      return;
+    }
+    const balance = m.me.total ?? m.me.left;
+    if (!m.me.canClick || m.aliens?.on || !Number.isFinite(balance) ||
+        balance <= reserve.valueAsNumber || game.J(activeId) !== 0) {
+      notice = '等待遊戲可點擊或佇列清空';
+      return;
+    }
+    pending = {id:activeId,acked:false,before:total,at:now,paid:false,updated:false,seq:null,name:label(activeCode)};
     lastSent = now;
-    notice = '防守 ' + label(activeCode);
-    try { senders.get(ws)('42'+JSON.stringify(message)); }
-    catch { stop('傳送失敗，已停止'); return; }
+    if (game.V(activeId) !== true) {
+      pending = null;
+      return stop('遊戲佇列拒絕操作，已停止');
+    }
+    notice = pending.name + ' · 等待原生佇列送出';
     sentCount++;
     countClick(pending.name);
     showStats();
@@ -463,7 +504,7 @@
     else data.o.forEach((owner,id)=>{ if (owners[id] !== owner) locks[id] = 0; });
     owners = data.o.slice();
     holds = data.h.slice();
-    if (!initial && pending && Number.isInteger(owners[pending.id]) &&
+    if (!initial && pending && pending.seq !== null && Number.isInteger(owners[pending.id]) &&
         Number.isFinite(holds[pending.id])) pending.updated = true;
     // s.f 是易主次數。snap 更新歸屬、控制度，保留最近的點擊人數。
     if (initial || clicks.length !== holds.length) clicks = Array(holds.length).fill(0);
@@ -537,10 +578,10 @@
         if (enabled) stop('其他操作變更序號，已停止');
         sequence = ack;
       }
-      if (pending && d.ack === pending.seq) {
+      if (pending && !pending.acked && pending.seq !== null && d.ack >= pending.seq) {
         pending.acked = true;
         // 同時回補可抵銷扣點，餘額下降只用於統計。
-        if (!pending.paid && Number.isSafeInteger(d.total) && d.total >= 0 && d.total < pending.before) {
+        if (!pending.mixed && !pending.paid && Number.isSafeInteger(d.total) && d.total >= 0 && d.total < pending.before) {
           pending.paid = true;
           paidCount++;
           updateCounts();
@@ -554,7 +595,7 @@
         if (!Number.isInteger(id) || id < 0 || id >= holds.length ||
             !Number.isInteger(owner) || !Number.isFinite(hold)) continue;
         lastMap = Date.now();
-        if (pending && pending.id === id) {
+        if (pending && pending.seq !== null && pending.id === id) {
           pending.updated = true;
         }
         if (owners[id] !== owner) locks[id] = 0;
@@ -597,10 +638,9 @@
       const url = new URL(s.url);
       if (url.host !== 'claimcountry.world' || url.pathname !== '/socket.io/') return s;
       const send = s.send;
-      senders.set(s,send.bind(s));
       s.send = function(data) {
         const result = send.apply(this,arguments);
-        observeManual(this,data);
+        observeBatch(this,data);
         return result;
       };
       s.addEventListener('message',e => receive(s,e.data));
