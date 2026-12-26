@@ -334,7 +334,34 @@
 
   // 只在已收到 hello 的遊戲連線上操作，不建立新連線。
   let sequence = 0, ack = 0, lastSent = 0, lastManual = 0;
-  let fronts, aliens, ready, resting, uncertain = false;
+  let fronts, aliens, ready, uncertain = false;
+  let scale = 1, serverStart, localStart, restUntil = 0, rests = new Map();
+  let locks = [], lockMinutes, defendMinutes;
+  const serverTime = now => serverStart + (now-localStart)*scale;
+  function readRests(rows) {
+    if (Array.isArray(rows) && rows.every(r=>Array.isArray(r) &&
+        Number.isInteger(r[0]) && Number.isFinite(r[1]))) rests = new Map(rows);
+  }
+  function remainingRest(team,now) {
+    const end = rests.get(team);
+    const group = end > 0 ? (Number.isFinite(serverStart) ?
+      (end-serverTime(now))/scale : Infinity) : 0;
+    return Math.max(0,restUntil-now,group);
+  }
+  function restLabel(ms) {
+    if (!Number.isFinite(ms)) return '休整中 · 等待時間同步';
+    const seconds = Math.ceil(ms/1000);
+    return '休整中 '+[Math.floor(seconds/60),seconds%60]
+      .map(n=>String(n).padStart(2,'0')).join(':');
+  }
+  function canDefendNow(id,team,now) {
+    if (owners[id] !== team || aliens?.on) return false;
+    if (id === team || !remainingRest(team,now)) return true;
+    // 依遊戲鎖定截止時間回推取得領土的時間。
+    const end = locks[id];
+    if (!Number.isFinite(end) || end<=0 || !(lockMinutes>0 && defendMinutes>0)) return false;
+    return end-lockMinutes*60000 > serverTime(now)-defendMinutes*60000;
+  }
   const senders = new WeakMap();
   function observeManual(s, data) {
     if (s !== ws || typeof data !== 'string' || !data.startsWith('42["c",')) return;
@@ -363,12 +390,13 @@
     // 解除目標標記與確認上一筆操作分開處理。
     if (activeId !== null && (owners[activeId] !== team || holds[activeId] >= 10*goal.valueAsNumber))
       activeId = null;
+    if (activeId !== null && !canDefendNow(activeId,team,now)) activeId = null;
     if (pending) {
       const waiting = pending.acked ? '領土更新' : '操作序號 #'+pending.seq;
       notice = pending.name+' · 等待'+waiting+(now-pending.at > 6000 ? '，不重送' : '');
       return;
     }
-    if (resting || aliens?.on) { notice='等待遊戲限制解除'; return; }
+    if (aliens?.on) { notice='外星人入侵中 · 暫停防守'; return; }
     if (!validSettings()) { notice='設定無效 · 請填整數，觸發值不可高於目標'; return; }
     if (total === undefined || total <= reserve.valueAsNumber) { notice='等待回補 · 保留 '+reserve.value+' 點'; return; }
 
@@ -377,7 +405,7 @@
     if (now < nextAction || now-lastSent < effective()) return;
     if (now-lastMap > 6000) { notice='等待最新戰況'; return; }
     if (sequence !== ack) { notice='等待手動操作確認'; return; }
-    const eligible = ([code,h]) => owners[codes.indexOf(code)] === team &&
+    const eligible = ([code,h]) => canDefendNow(codes.indexOf(code),team,now) &&
       h > 0 && h < 10*trigger.valueAsNumber;
     const homeFirst = priority.checked && available(team,team) &&
       rows.some(row=>row[0]==='TW' && eligible(row));
@@ -389,10 +417,15 @@
     if (activeId === null) {
       const prior = codes.indexOf(resumeCode);
       resumeCode = null;
-      const resume = prior >= 0 && owners[prior] === team && holds[prior] > 0 &&
+      const resume = prior >= 0 && canDefendNow(prior,team,now) && holds[prior] > 0 &&
         holds[prior] < 10*goal.valueAsNumber && available(prior,team);
-      const target = resume ? codes[prior] : rows.find(eligible)?.[0];
-      if (!target) { notice = '待命 · 無需防守'; return; }
+      const target = resume ? codes[prior] : rows.find(row=>
+        eligible(row) && available(codes.indexOf(row[0]),team))?.[0];
+      if (!target) {
+        if (rows.some(eligible)) notice = fronts ? '等待防守限制解除' : '等待戰線資料 myfr';
+        else notice = remainingRest(team,now) ? '暫無可防守目標' : '待命 · 無需防守';
+        return;
+      }
       activeCode = target;
       activeId = codes.indexOf(activeCode);
     }
@@ -425,6 +458,9 @@
     if (!Array.isArray(data?.o) || !Array.isArray(data.h) ||
         data.o.length !== data.h.length) return;
     lastMap = Date.now();
+    if (Array.isArray(data.k) && data.k.length === data.o.length) locks = data.k.slice();
+    else if (initial || locks.length !== data.o.length) locks = Array(data.o.length).fill(0);
+    else data.o.forEach((owner,id)=>{ if (owners[id] !== owner) locks[id] = 0; });
     owners = data.o.slice();
     holds = data.h.slice();
     if (!initial && pending && Number.isInteger(owners[pending.id]) &&
@@ -444,7 +480,7 @@
       stop('連線、驗證或遊戲狀態變動，請重新整理');
       return;
     }
-    if (typeof data !== 'string' || !/^42\["(hello|me|snap|t|myfr|aliens)",/.test(data)) return;
+    if (typeof data !== 'string' || !/^42\["(hello|me|snap|t|myfr|rests|aliens)",/.test(data)) return;
     let packet;
     try { packet = JSON.parse(data.slice(2)); } catch { return; }
     const [event,d] = packet;
@@ -456,7 +492,11 @@
       if (!wanted && !uncertain && !offline && !ws) notice='僅監看';
       if (enabled) nextAction=Date.now()+500;
       ready = false;
-      resting = false;
+      restUntil = 0;
+      rests.clear();
+      locks = [];
+      serverStart = undefined;
+      scale = 1;
       fronts = aliens = null;
       sequence = ack = 0;
       uncertain = false;
@@ -470,6 +510,13 @@
     }
     if (event === 'hello') {
       nation = d.me?.nation;
+      localStart = Date.now();
+      serverStart = Number.isFinite(d.now) ? d.now : undefined;
+      const speedFactor = d.settings?.timeScale;
+      scale = Number.isFinite(speedFactor) && speedFactor > 0 ? speedFactor : 1;
+      lockMinutes = Number.isFinite(d.rules?.lockMin) ? d.rules.lockMin : 0;
+      defendMinutes = Number.isFinite(d.rules?.restDefendMin) ? d.rules.restDefendMin : 0;
+      readRests(d.rests);
       const rate = d.rules?.clicksPerSecond;
       ready = !d.paused && !d.turnstile && Number.isFinite(rate) && rate > 0;
       delay = ready ? Math.ceil(1000/rate) : Infinity;
@@ -478,6 +525,7 @@
       if (Number.isSafeInteger(d.me?.ack)) sequence = ack = d.me.ack;
       snapshot(d.s, true);
     }
+    if (event === 'rests') readRests(d);
     if (event === 'snap') snapshot(d, false);
     if (event === 'aliens') aliens = d;
     if (event === 'myfr') {
@@ -509,13 +557,21 @@
         if (pending && pending.id === id) {
           pending.updated = true;
         }
+        if (owners[id] !== owner) locks[id] = 0;
         owners[id] = owner;
         holds[id] = hold;
         clicks[id] = Number.isInteger(people) && people > 0 ? people : 0;
       }
     }
+    if (event === 't' && Array.isArray(d.f)) {
+      for (const flip of d.f) {
+        const id = flip?.i;
+        if (Number.isInteger(id) && id>=0 && id<holds.length)
+          locks[id] = Number.isFinite(flip.lk) ? flip.lk : 0;
+      }
+    }
     const player = event === 'hello' ? d.me : event === 'me' ? d : null;
-    if (player && Number.isFinite(player.rest)) resting = player.rest > 0;
+    if (player && Number.isFinite(player.rest)) restUntil = player.rest > 0 ? Date.now()+player.rest/scale : 0;
     if (typeof player?.canClick === 'boolean') allowed = player.canClick;
     if (wanted && player?.why && ((!allowed && player.total !== 0) || /bot|ban|check/i.test(player.why))) stop('遊戲限制操作，已停止');
     const n = event === 'hello' ? d.me?.total : event === 'me' ? d.total : null;
@@ -583,7 +639,8 @@
     begin(team);
     if (enabled) updateUsage();
     try { defend(codes,team,rows); } catch { stop('無法確認遊戲狀態，已停止'); }
-    status.textContent = versionPrefix + notice;
+    const remaining = enabled && !offline && team>=0 && !aliens?.on ? remainingRest(team,Date.now()) : 0;
+    status.textContent = versionPrefix + (remaining ? restLabel(remaining)+' · ' : '') + notice;
     const current = enabled && activeId !== null ? activeCode : null;
     if (current && !rows.some(([code])=>code===current)) {
       rows.push([current,holds[activeId]]);
