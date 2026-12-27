@@ -259,7 +259,7 @@
       if (validSettings()) for (const [k,input] of Object.entries({reserve,trigger,goal})) save(k,input.value);
     };
   }
-  const effective = () => Math.max(interval,delay);
+  const effective = () => Math.max(125,interval,delay);
   function setSpeed(value) {
     if (value) interval = Math.max(100,Math.min(500,Math.round(Number(value)||100)));
     speed.value = slider.value = interval;
@@ -319,20 +319,31 @@
   };
   showStats();
 
-  // 回覆齊備後精確安排下一次檢查；不補送延遲期間的操作。
+  // 依入列時間安排下一次檢查；不補送延遲期間的操作。
   function schedule() {
     clearTimeout(timer);
-    if (!enabled || !Number.isFinite(delay) || pending) return;
+    if (!enabled || !Number.isFinite(delay)) return;
     const due = Math.max(nextAction,lastSent+effective(),lastManual+1500);
     timer=setTimeout(render,Math.max(0,due-Date.now()));
   }
-  function settle() {
-    if (!pending?.acked || !pending.updated) return;
-    notice = pending.name + (pending.paid ? ' · 扣點已確認' : ' · 序號已確認，未觀察到扣點');
-    pending = null;
+  const limit = 8;
+  const sinceUpdate = new Map();
+  let pending = [], manualSeq = 0;
+  function settle(batchAck,balance) {
+    const confirmed = p => p.seq !== null && p.seq <= batchAck;
+    const done = pending.filter(confirmed);
+    if (!done.length) return;
+    pending = pending.filter(p=>!confirmed(p));
+    // 累計確認可涵蓋多批。只計算本次餘額下降且能歸屬於自動操作的部分。
+    if (!done.some(p=>p.mixed) && Number.isSafeInteger(balance) && balance >= 0 &&
+        Number.isSafeInteger(total) && balance < total) {
+      paidCount += Math.min(done.length,total-balance);
+      updateCounts();
+    }
+    if (!enabled) updateUsage();
     schedule();
   }
-  let enabled = false, allowed = false, activeId = null, pending = null;
+  let enabled = false, allowed = false, activeId = null;
   let lastMap = 0, nextAction = 0, notice = '僅監看', activeTeam, activeCode;
   const label = code => special[code] || zh.of(code);
   let wanted = read('auto') !== 'false', started, baseline, resumeCode;
@@ -353,10 +364,8 @@
     release = null;
     enabled = false;
     clearTimeout(timer);
-    if (pending) {
-      if (!pending.acked) uncertain = true;
-    }
-    activeId = pending = null;
+    // 手動暫停時保留在途點擊，讓同一連線的後續回覆完成結算。
+    activeId = null;
 
     toggle.textContent = '啟動防守';
     toggle.classList.remove('running');
@@ -377,6 +386,7 @@
   toggle.onclick = () => {
     if (wanted) return disable();
     if (uncertain) return stop('序號尚未確認，請重新整理');
+    if (pending.length) return stop('請等待佇列確認後再啟動');
     save('auto',true);
     arm();
     render();
@@ -458,14 +468,23 @@
         return;
       }
       sequence = seq;
-      if (pending && pending.seq === null && rows.some(row => row[0] === pending.id && row[1] > 0)) {
-        pending.seq = seq;
-        pending.at = Date.now();
-        if (rows.length === 1 && rows[0][1] === 1) return;
-        pending.mixed = true;
+      // 原生批次可合併多次點擊，也可能只送出佇列的前幾筆。
+      let manual = false;
+      for (const row of rows) {
+        if (!Array.isArray(row) || !Number.isInteger(row[0]) ||
+            !Number.isSafeInteger(row[1]) || row[1] <= 0) {
+          uncertain = true;
+          return;
+        }
+        const matching = pending.filter(p=>p.seq === null && p.id === row[0]);
+        if (matching.length < row[1]) manual = true;
+        for (const p of matching.slice(0,row[1])) p.seq = seq;
       }
-      if (pending && !pending.acked) pending.mixed = true;
-      lastManual = Date.now();
+      if (manual) {
+        manualSeq = seq;
+        lastManual = Date.now();
+        for (const p of pending) p.mixed = true;
+      }
     } catch { uncertain = true; }
   }
   function available(id, team) {
@@ -486,20 +505,22 @@
     if (activeId !== null && (owners[activeId] !== team || holds[activeId] >= 10*goal.valueAsNumber))
       activeId = null;
     if (activeId !== null && !canDefendNow(activeId,team,now)) activeId = null;
-    if (pending) {
-      const waiting = pending.seq === null ? '原生佇列送出' : pending.acked ? '領土更新' : '操作序號 #'+pending.seq;
-      notice = pending.name+' · 等待'+waiting+(now-pending.at > 6000 ? '，不重送' : '');
+    if (pending.length >= limit || (pending.length && now-pending[0].at > 6000)) {
+      notice = '等待佇列確認 · 不重送';
       return;
     }
     if (aliens?.on) { notice='外星人入侵中 · 暫停防守'; return; }
     if (!validSettings()) { notice='設定無效 · 請填整數，觸發值不可高於目標'; return; }
-    if (total === undefined || total <= reserve.valueAsNumber) { notice='等待回補 · 保留 '+reserve.value+' 點'; return; }
+    if (total === undefined || total-pending.length <= reserve.valueAsNumber) { notice='等待回補 · 保留 '+reserve.value+' 點'; return; }
 
     if (!allowed) { notice='等待遊戲允許操作'; return; }
     if (now-lastManual < 1500) { notice='手動操作中，暫候'; return; }
-    if (now < nextAction || now-lastSent < effective()) return;
+    if (now < nextAction || now-lastSent < effective()) {
+      schedule();
+      return;
+    }
     if (now-lastMap > 6000) { notice='等待最新戰況'; return; }
-    if (sequence !== ack) { notice='等待手動操作確認'; return; }
+    if (manualSeq > ack) { notice='等待手動操作確認'; return; }
     const eligible = ([code,h]) => canDefendNow(codes.indexOf(code),team,now) &&
       h > 0 && h < 10*trigger.valueAsNumber;
     const homeFirst = priority.checked && available(team,team) &&
@@ -540,21 +561,24 @@
       notice = '等待遊戲同步勢力與戰況';
       return;
     }
+    const queued = game.J(activeId);
+    const own = pending.filter(p=>p.id === activeId).length;
+    const recent = sinceUpdate.get(activeId) || 0;
+    if (recent >= limit) { notice = '等待目標戰況更新'; return; }
     const balance = m.me.total ?? m.me.left;
     if (!m.me.canClick || m.aliens?.on || !Number.isFinite(balance) ||
-        balance <= reserve.valueAsNumber || game.J(activeId) !== 0) {
+        balance <= reserve.valueAsNumber || !Number.isSafeInteger(queued) || queued < 0 || queued > own) {
       notice = '等待遊戲可點擊或佇列清空';
       return;
     }
-    pending = {id:activeId,acked:false,before:total,at:now,paid:false,updated:false,seq:null,name:label(activeCode)};
-    lastSent = now;
-    if (game.V(activeId) !== true) {
-      pending = null;
-      return stop('遊戲佇列拒絕操作，已停止');
-    }
-    notice = pending.name + ' · 等待原生佇列送出';
+    if (game.V(activeId) !== true) return stop('遊戲佇列拒絕操作，已停止');
+    lastSent = Date.now();
+    pending.push({id:activeId,at:lastSent,seq:null,mixed:false});
+    sinceUpdate.set(activeId,recent+1);
+    schedule();
+    notice = '防守中 · ' + label(activeCode);
     sentCount++;
-    countClick(pending.name);
+    countClick(label(activeCode));
     showStats();
     updateCounts();
   }
@@ -568,8 +592,7 @@
     else data.o.forEach((owner,id)=>{ if (owners[id] !== owner) locks[id] = 0; });
     owners = data.o.slice();
     holds = data.h.slice();
-    if (!initial && pending && pending.seq !== null && Number.isInteger(owners[pending.id]) &&
-        Number.isFinite(holds[pending.id])) pending.updated = true;
+    sinceUpdate.clear();
     // s.f 是易主次數。snap 更新歸屬、控制度，保留最近的點擊人數。
     if (initial || clicks.length !== holds.length) clicks = Array(holds.length).fill(0);
   }
@@ -591,7 +614,10 @@
     const [event,d] = packet;
     if (!d || (ws !== s && event !== 'hello' && ws?.readyState === 1)) return;
     if (ws !== s || event === 'hello') {
-      if (pending || uncertain || sequence !== ack) stop('斷線前有未確認操作，已停止');
+      if (pending.length || uncertain || sequence !== ack) {
+        stop('斷線前有未確認操作，已停止');
+        pending = [];
+      }
       receivedHello = false;
       resumeCode = null;
       activeId = null;
@@ -604,7 +630,7 @@
       serverStart = undefined;
       scale = 1;
       fronts = aliens = null;
-      sequence = ack = 0;
+      sequence = ack = manualSeq = 0;
       uncertain = false;
       allowed = false;
       lastMap = 0;
@@ -644,15 +670,7 @@
         if (enabled) stop('其他操作變更序號，已停止');
         sequence = ack;
       }
-      if (pending && !pending.acked && pending.seq !== null && d.ack >= pending.seq) {
-        pending.acked = true;
-        // 同時回補可抵銷扣點，餘額下降只用於統計。
-        if (!pending.mixed && !pending.paid && Number.isSafeInteger(d.total) && d.total >= 0 && d.total < pending.before) {
-          pending.paid = true;
-          paidCount++;
-          updateCounts();
-        }
-      }
+      settle(d.ack,d.total);
     }
     if (event === 't' && Array.isArray(d.d)) {
       for (const row of d.d) {
@@ -661,9 +679,7 @@
         if (!Number.isInteger(id) || id < 0 || id >= holds.length ||
             !Number.isInteger(owner) || !Number.isFinite(hold)) continue;
         lastMap = Date.now();
-        if (pending && pending.seq !== null && pending.id === id) {
-          pending.updated = true;
-        }
+        sinceUpdate.delete(id);
         if (owners[id] !== owner) locks[id] = 0;
         owners[id] = owner;
         holds[id] = hold;
@@ -687,11 +703,14 @@
       else delta = signed(n - total);
       total = n;
     }
-    settle();
   }
 
   function disconnected() {
-    if (pending || uncertain || ack !== sequence) stop('斷線前有未確認操作，已停止');
+    if (pending.length || uncertain || ack !== sequence) {
+      stop('斷線前有未確認操作，已停止');
+      pending = [];
+      uncertain = true;
+    }
     activeId = null;
     ready = false;
     offline = true;
@@ -746,11 +765,12 @@
     begin(team);
     if (enabled) updateUsage();
     try {
-      if (compatible || pending) defend(codes,team,rows);
+      if (compatible) defend(codes,team,rows);
       else if (enabled) { activeId = null; notice = '暫停防守 · 等待原生佇列'; }
     } catch { stop('無法確認遊戲狀態，已停止'); }
     const remaining = enabled && !offline && team>=0 && !aliens?.on ? remainingRest(team,Date.now()) : 0;
-    status.textContent = versionPrefix + (remaining ? restLabel(remaining)+' · ' : '') + notice;
+    status.textContent = versionPrefix + (remaining ? restLabel(remaining)+' · ' : '') + notice +
+      (pending.length ? ' · 待確認 '+pending.length+' 下' : '');
     const current = enabled && activeId !== null ? activeCode : null;
     if (current && !rows.some(([code])=>code===current)) {
       rows.push([current,holds[activeId]]);
