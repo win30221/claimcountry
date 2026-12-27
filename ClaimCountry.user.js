@@ -343,10 +343,12 @@
     if (!enabled) updateUsage();
     schedule();
   }
-  let enabled = false, allowed = false, activeId = null;
-  let lastMap = 0, nextAction = 0, notice = '僅監看', activeTeam, activeCode;
+  let enabled = false, allowed = false;
+  const startedTargets = new Map();
+  let shares = new Map(), defending = [];
+  let lastMap = 0, nextAction = 0, notice = '僅監看', activeTeam;
   const label = code => special[code] || zh.of(code);
-  let wanted = read('auto') !== 'false', started, baseline, resumeCode;
+  let wanted = read('auto') !== 'false', started, baseline;
   let acquiring = false, release;
   function updateUsage() {
     if (started === undefined) return;
@@ -359,13 +361,12 @@
   function stop(reason) {
     if (enabled) updateUsage();
     wanted = false;
-    resumeCode = null;
     release?.();
     release = null;
     enabled = false;
     clearTimeout(timer);
     // 手動暫停時保留在途點擊，讓同一連線的後續回覆完成結算。
-    activeId = null;
+    resetDefense();
 
     toggle.textContent = '啟動防守';
     toggle.classList.remove('running');
@@ -487,10 +488,57 @@
       }
     } catch { uncertain = true; }
   }
-  function available(id, team) {
-    if (aliens?.inv?.some(row => row[0] === id)) return false;
-    if (id === team) return true;
-    return fronts && (fronts.dm <= 0 || fronts.d.length < fronts.dm || fronts.d.includes(id));
+  function resetDefense() {
+    startedTargets.clear();
+    shares.clear();
+    defending = [];
+  }
+
+  // 已送出但戰線清單尚未反映的領土，也先保留一個位置。
+  function candidates(codes,team,rows,now) {
+    const m = game.mt;
+    const used = new Set(fronts?.d || []);
+    for (const {id} of pending) if (id !== team) used.add(id);
+    const ids = new Set([...rows.map(([code])=>codes.indexOf(code)),...startedTargets.keys()]);
+    const pool = [];
+    let blocked = '';
+    for (const id of ids) {
+      if (!canDefendNow(id,team,now) || aliens?.inv?.some(row=>row[0]===id)) continue;
+      const gap = 10*goal.valueAsNumber - holds[id];
+      if (!(gap>0 && holds[id]>0) ||
+          (!startedTargets.has(id) && holds[id]>=10*trigger.valueAsNumber)) continue;
+      if (id !== team && (!fronts || (fronts.dm>0 && used.size>=fronts.dm && !used.has(id)))) {
+        blocked = fronts ? '等待防守限制解除' : '等待戰線資料 myfr';
+        continue;
+      }
+      if (m.owner?.[id] !== team || m.hold?.[id] !== holds[id] || sinceUpdate.get(id)>=limit) {
+        blocked = '等待目標戰況更新';
+        continue;
+      }
+      const queued = game.J(id);
+      if (!Number.isSafeInteger(queued) || queued<0 || queued>pending.filter(p=>p.id===id).length) {
+        blocked = '等待遊戲佇列同步';
+        continue;
+      }
+      pool.push({id,gap});
+    }
+    const home = priority.checked && pool.find(p=>p.id===team);
+    if (!pool.length) notice = blocked || (remainingRest(team,now) ? '暫無可防守目標' : '待命 · 無需防守');
+    return home ? [home] : pool;
+  }
+
+  // 每輪累加各國應得份額，實際排入一次才扣一份。
+  function allocate(pool) {
+    const sum = pool.reduce((n,p)=>n+p.gap,0);
+    const next = new Map();
+    let best, highest = -Infinity;
+    for (const {id,gap} of pool) {
+      const score = (shares.get(id) || 0) + gap/sum;
+      next.set(id,score);
+      if (score>highest) { best=id; highest=score; }
+    }
+    next.set(best,highest-1);
+    return {id:best,next};
   }
 
   function defend(codes,team,rows) {
@@ -498,13 +546,16 @@
     const now = Date.now();
     if (offline || ws?.readyState !== 1 || !ready) { notice='等待遊戲重連'; return; }
     if (nation !== 'TW' || team !== activeTeam ||
-        (activeId !== null && activeCode !== codes[activeId]))
+        [...startedTargets].some(([id,code])=>codes[id]!==code))
       return stop('勢力或國碼變動，已停止');
     if (uncertain) return stop('序號不同步，請重新整理');
-    // 解除目標標記與確認上一筆操作分開處理。
-    if (activeId !== null && (owners[activeId] !== team || holds[activeId] >= 10*goal.valueAsNumber))
-      activeId = null;
-    if (activeId !== null && !canDefendNow(activeId,team,now)) activeId = null;
+    for (const id of startedTargets.keys()) {
+      if (owners[id] !== team || holds[id]<=0 || holds[id]>=10*goal.valueAsNumber) {
+        startedTargets.delete(id);
+        shares.delete(id);
+      }
+    }
+    defending = defending.filter(id=>canDefendNow(id,team,now) && holds[id]>0 && holds[id]<10*goal.valueAsNumber);
     if (pending.length >= limit || (pending.length && now-pending[0].at > 6000)) {
       notice = '等待佇列確認 · 不重送';
       return;
@@ -521,62 +572,31 @@
     }
     if (now-lastMap > 6000) { notice='等待最新戰況'; return; }
     if (manualSeq > ack) { notice='等待手動操作確認'; return; }
-    const eligible = ([code,h]) => canDefendNow(codes.indexOf(code),team,now) &&
-      h > 0 && h < 10*trigger.valueAsNumber;
-    const homeFirst = priority.checked && available(team,team) &&
-      rows.some(row=>row[0]==='TW' && eligible(row));
-    if (homeFirst && activeId !== team) {
-      if (activeId !== null) resumeCode = activeCode;
-      activeId = team;
-      activeCode = 'TW';
-    }
-    if (activeId === null) {
-      const prior = codes.indexOf(resumeCode);
-      resumeCode = null;
-      const resume = prior >= 0 && canDefendNow(prior,team,now) && holds[prior] > 0 &&
-        holds[prior] < 10*goal.valueAsNumber && available(prior,team);
-      const target = resume ? codes[prior] : rows.find(row=>
-        eligible(row) && available(codes.indexOf(row[0]),team))?.[0];
-      if (!target) {
-        if (rows.some(eligible)) notice = fronts ? '等待防守限制解除' : '等待戰線資料 myfr';
-        else notice = remainingRest(team,now) ? '暫無可防守目標' : '待命 · 無需防守';
-        return;
-      }
-      activeCode = target;
-      activeId = codes.indexOf(activeCode);
-    }
-    if (!available(activeId, team)) {
-      notice = fronts ? '等待防守限制解除' : '等待戰線資料 myfr';
-      if (!selected(team,activeId)) activeId = null;
-      return;
-    }
     if (ws.bufferedAmount > 0) { notice = '等待連線傳送完成'; return; }
-    if (owners[activeId] !== team || !Number.isFinite(holds[activeId]) ||
-        holds[activeId] <= 0 || holds[activeId] >= 10*goal.valueAsNumber)
-      { activeId = null; notice = '等待新目標'; return; }
-
     const m = game.mt;
-    if (!m.connected || m.myIdx !== team || m.me?.nation !== nation ||
-        m.owner?.[activeId] !== team || m.hold?.[activeId] !== holds[activeId]) {
+    if (!m.connected || m.myIdx !== team || m.me?.nation !== nation) {
       notice = '等待遊戲同步勢力與戰況';
       return;
     }
-    const queued = game.J(activeId);
-    const own = pending.filter(p=>p.id === activeId).length;
-    const recent = sinceUpdate.get(activeId) || 0;
-    if (recent >= limit) { notice = '等待目標戰況更新'; return; }
     const balance = m.me.total ?? m.me.left;
     if (!m.me.canClick || m.aliens?.on || !Number.isFinite(balance) ||
-        balance <= reserve.valueAsNumber || !Number.isSafeInteger(queued) || queued < 0 || queued > own) {
-      notice = '等待遊戲可點擊或佇列清空';
+        balance <= reserve.valueAsNumber) {
+      notice = '等待遊戲可點擊或點數回補';
       return;
     }
+    const pool = candidates(codes,team,rows,now);
+    defending = pool.map(p=>p.id);
+    if (!pool.length) { shares.clear(); return; }
+    const {id:activeId,next} = allocate(pool);
+    const activeCode = codes[activeId];
     if (game.V(activeId) !== true) return stop('遊戲佇列拒絕操作，已停止');
+    shares = next;
+    startedTargets.set(activeId,activeCode);
     lastSent = Date.now();
     pending.push({id:activeId,at:lastSent,seq:null,mixed:false});
-    sinceUpdate.set(activeId,recent+1);
+    sinceUpdate.set(activeId,(sinceUpdate.get(activeId)||0)+1);
     schedule();
-    notice = '防守中 · ' + label(activeCode);
+    notice = '智慧防守';
     sentCount++;
     countClick(label(activeCode));
     showStats();
@@ -619,8 +639,7 @@
         pending = [];
       }
       receivedHello = false;
-      resumeCode = null;
-      activeId = null;
+      resetDefense();
       if (!wanted && !uncertain && !offline && !ws) notice='僅監看';
       if (enabled) nextAction=Date.now()+500;
       ready = false;
@@ -711,7 +730,7 @@
       pending = [];
       uncertain = true;
     }
-    activeId = null;
+    resetDefense();
     ready = false;
     offline = true;
     clearTimeout(timer);
@@ -766,16 +785,19 @@
     if (enabled) updateUsage();
     try {
       if (compatible) defend(codes,team,rows);
-      else if (enabled) { activeId = null; notice = '暫停防守 · 等待原生佇列'; }
+      else if (enabled) { resetDefense(); notice = '暫停防守 · 等待原生佇列'; }
     } catch { stop('無法確認遊戲狀態，已停止'); }
+    if (notice === '智慧防守' && !defending.length) notice = '等待新目標';
     const remaining = enabled && !offline && team>=0 && !aliens?.on ? remainingRest(team,Date.now()) : 0;
     status.textContent = versionPrefix + (remaining ? restLabel(remaining)+' · ' : '') + notice +
+      (notice === '智慧防守' ? ' · '+defending.length+' 國' : '') +
       (pending.length ? ' · 待確認 '+pending.length+' 下' : '');
-    const current = enabled && activeId !== null ? activeCode : null;
-    if (current && !rows.some(([code])=>code===current)) {
-      rows.push([current,holds[activeId]]);
-      title.textContent += ' · 另有鎖定目標';
+    const current = enabled && compatible ? defending.map(id=>codes[id]) : [];
+    for (const id of defending) {
+      if (enabled && compatible && !rows.some(([code])=>code===codes[id]))
+        rows.push([codes[id],holds[id]]);
     }
+    rows.sort((a,b)=>a[1]-b[1] || Number(b[0]===nation)-Number(a[0]===nation));
     const key = JSON.stringify([rows,current]);
     if (previous === key) return;
     previous = key;
@@ -783,7 +805,7 @@
     list.replaceChildren();
     for (const [code,hold] of rows) {
       const line = document.createElement('div');
-      if (code === current) line.className='target';
+      if (current.includes(code)) line.className='target';
       const name = document.createElement('span');
       name.textContent = flag(code)+' '+(special[code] || zh.of(code));
       const num = document.createElement('b');
