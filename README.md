@@ -22,7 +22,7 @@ Tampermonkey 會依設定定期檢查更新，完整版本號可在管理面板�
 
 ## 遊戲畫面
 
-[![ClaimCountry v1 面板標出印度為防守目標，並展開各國防守統計](docs/gameplay.png)](docs/gameplay.png)
+[![ClaimCountry v1 智慧防守面板標示印度、巴西和澳洲，並展開各國防守統計](docs/gameplay.png)](docs/gameplay.png)
 
 綠底標示參與智慧防守分配的領土。展開「各國防守統計」可查看各國累計的自動點擊次數。
 
